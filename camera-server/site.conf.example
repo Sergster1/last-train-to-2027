@@ -1,0 +1,41 @@
+# Copy this file to site.conf and change it. site.conf stays on your server and never goes into the public code.
+# Lines that begin with # are comments. Paths are relative to the folder of this file.
+
+# The name of your server, as visitors reach it. The page is https://HOST/cam/
+host = camera.example.org
+
+# Ports. Only rtsp_port must be reachable from outside (and 443 for the page); the others listen on 127.0.0.1.
+rtsp_port = 554
+page_port = 18770
+api_port  = 9997
+rtmp_port = 1935
+
+# Where the keys (cameras.json) and the people who joined (guests.json) are kept. Pick a folder that stays when you
+# put in a new version of the program.
+data = .
+
+# The owner's own OBS sends to nginx-rtmp as rtmp://127.0.0.1:RTMP_PORT/<text in this file>/<obs_stream>
+publish_key_file = publish_key
+obs_stream = test
+
+# Optional: one prepared entry in the schedule, switched off until the owner switches it on.
+#   camera, name of the stop in stops.json, seconds before, minutes on air. For a party wall: cam/1+cam/2+cam/3 Eastern 75 6
+schedule = cam/1 Eastern 75 6
+
+# Optional: AI cameraman for guests you trust, paid by you. It exists only after `python3 make_keys.py --ai-key`, and each
+# guest must be switched on by you on the page. Amounts in dollars, times in UTC. Outside the time window nothing is spent.
+ai_limit_total = 200
+ai_limit_guest = 15
+ai_from  = 2026-12-31 05:00
+ai_until = 2027-01-01 12:00
+# Prices of claude-haiku-5-5 per million tokens, prompts up to 100,000 tokens. Compare them with Anthropic's pricing page
+# before the event: the limits above are only right if these are.
+ai_price_in  = 0.10
+ai_price_out = 0.50
+
+# Only for install-cameras.sh. nginx_before is a piece of text on exactly one line of the site file: /cam/ goes in front of it.
+nginx_site = /etc/nginx/sites-available/camera.example.org
+nginx_before = location / {
+mediamtx_config = /etc/mediamtx.yml
+mediamtx_program = /usr/local/bin/mediamtx
+backups = /root

@@ -1,0 +1,23 @@
+[package]
+name = "radio-echo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "radio_echo"
+
+[dependencies]
+# SSE only: the server has no FMA, so rustfft would not use its AVX code there. This way tests here run the code that is live.
+realfft = { version = "3", default-features = false, features = ["sse"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
+[profile.test]
+opt-level = 3
+
+[profile.dev]
+opt-level = 2

@@ -1,0 +1,15 @@
+PLATFORM CAMERA comes with ffmpeg.exe, a separate program that it starts to compress and send the video.
+
+ffmpeg.exe
+  FFmpeg, Copyright (c) 2000-2024 the FFmpeg developers, https://ffmpeg.org
+  Build: 2024-11-21-git-f298507323-full_build from https://www.gyan.dev/ffmpeg/builds/, unchanged.
+  Licence: GNU General Public License, version 3 (built with --enable-gpl --enable-version3).
+  The full text is in GPL-3.0.txt. There is no warranty.
+  Source code: https://github.com/FFmpeg/FFmpeg/commit/f298507323
+  Build settings and versions of the libraries inside: ffmpeg-build.txt, and "ffmpeg -version".
+  You may replace ffmpeg.exe with your own build.
+  Whoever passes this zip on passes on a GPL program: keep these files with it, and keep the source available.
+
+PlatformCamera.exe
+  MIT licence, source code where you got this program. Written in Rust with open-source libraries. Their names, licences and notices are in THIRD-PARTY.txt.
+  VRChat, Spout, Claude and ChatGPT are names of their owners. This program is not made or endorsed by them.

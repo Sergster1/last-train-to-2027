@@ -1,0 +1,308 @@
+[
+  {
+    "utc": "2026-12-31T10:00:00Z",
+    "name": "Kiritimati",
+    "also": [],
+    "big": false,
+    "scene": "islands"
+  },
+  {
+    "utc": "2026-12-31T10:15:00Z",
+    "name": "Chatham Islands",
+    "also": [],
+    "big": false,
+    "scene": "coast"
+  },
+  {
+    "utc": "2026-12-31T11:00:00Z",
+    "name": "Auckland",
+    "also": [
+      "Wellington",
+      "Apia"
+    ],
+    "big": false,
+    "scene": "islands"
+  },
+  {
+    "utc": "2026-12-31T12:00:00Z",
+    "name": "Suva",
+    "also": [
+      "Tarawa"
+    ],
+    "big": false,
+    "scene": "islands"
+  },
+  {
+    "utc": "2026-12-31T13:00:00Z",
+    "name": "Sydney",
+    "also": [
+      "Melbourne"
+    ],
+    "big": true,
+    "scene": "sydney"
+  },
+  {
+    "utc": "2026-12-31T13:30:00Z",
+    "name": "Adelaide",
+    "also": [],
+    "big": false,
+    "scene": "desert"
+  },
+  {
+    "utc": "2026-12-31T14:00:00Z",
+    "name": "Brisbane",
+    "also": [],
+    "big": false,
+    "scene": "coast"
+  },
+  {
+    "utc": "2026-12-31T14:30:00Z",
+    "name": "Darwin",
+    "also": [],
+    "big": false,
+    "scene": "coast"
+  },
+  {
+    "utc": "2026-12-31T15:00:00Z",
+    "name": "Tokyo",
+    "also": [
+      "Seoul"
+    ],
+    "big": true,
+    "scene": "tokyo"
+  },
+  {
+    "utc": "2026-12-31T15:15:00Z",
+    "name": "Eucla",
+    "also": [],
+    "big": false,
+    "scene": "desert",
+    "note": "A whole train just for you."
+  },
+  {
+    "utc": "2026-12-31T16:00:00Z",
+    "name": "Singapore",
+    "also": [
+      "Manila",
+      "Perth",
+      "Shanghai"
+    ],
+    "big": true,
+    "scene": "singapore"
+  },
+  {
+    "utc": "2026-12-31T17:00:00Z",
+    "name": "Bangkok",
+    "also": [
+      "Jakarta",
+      "Ho Chi Minh City"
+    ],
+    "big": true,
+    "scene": "bangkok"
+  },
+  {
+    "utc": "2026-12-31T17:30:00Z",
+    "name": "Yangon",
+    "also": [],
+    "big": false,
+    "scene": "coast"
+  },
+  {
+    "utc": "2026-12-31T18:00:00Z",
+    "name": "Dhaka",
+    "also": [],
+    "big": false,
+    "scene": "islands"
+  },
+  {
+    "utc": "2026-12-31T18:15:00Z",
+    "name": "Kathmandu",
+    "also": [],
+    "big": false,
+    "scene": "mountains"
+  },
+  {
+    "utc": "2026-12-31T18:30:00Z",
+    "name": "Mumbai",
+    "also": [
+      "Colombo"
+    ],
+    "big": false,
+    "scene": "mountains"
+  },
+  {
+    "utc": "2026-12-31T19:00:00Z",
+    "name": "Karachi",
+    "also": [],
+    "big": false,
+    "scene": "coast"
+  },
+  {
+    "utc": "2026-12-31T19:30:00Z",
+    "name": "Kabul",
+    "also": [],
+    "big": false,
+    "scene": "mountains"
+  },
+  {
+    "utc": "2026-12-31T20:00:00Z",
+    "name": "Dubai",
+    "also": [],
+    "big": false,
+    "scene": "mountains"
+  },
+  {
+    "utc": "2026-12-31T20:30:00Z",
+    "name": "Tehran",
+    "also": [],
+    "big": false,
+    "scene": "desert"
+  },
+  {
+    "utc": "2026-12-31T21:00:00Z",
+    "name": "Istanbul",
+    "also": [
+      "Nairobi"
+    ],
+    "big": false,
+    "scene": "mountains"
+  },
+  {
+    "utc": "2026-12-31T22:00:00Z",
+    "name": "Athens",
+    "also": [
+      "Helsinki"
+    ],
+    "big": false,
+    "scene": "coast"
+  },
+  {
+    "utc": "2026-12-31T23:00:00Z",
+    "name": "Central Europe",
+    "also": [
+      "Paris",
+      "Berlin"
+    ],
+    "big": true,
+    "scene": "paris"
+  },
+  {
+    "utc": "2027-01-01T00:00:00Z",
+    "name": "London",
+    "also": [
+      "Lisbon"
+    ],
+    "big": true,
+    "scene": "london"
+  },
+  {
+    "utc": "2027-01-01T01:00:00Z",
+    "name": "Azores",
+    "also": [],
+    "big": false,
+    "scene": "islands"
+  },
+  {
+    "utc": "2027-01-01T02:00:00Z",
+    "name": "Fernando de Noronha",
+    "also": [],
+    "big": false,
+    "scene": "islands"
+  },
+  {
+    "utc": "2027-01-01T03:00:00Z",
+    "name": "São Paulo",
+    "also": [
+      "Buenos Aires"
+    ],
+    "big": false,
+    "scene": "coast"
+  },
+  {
+    "utc": "2027-01-01T03:30:00Z",
+    "name": "St. John's",
+    "also": [],
+    "big": false,
+    "scene": "coast"
+  },
+  {
+    "utc": "2027-01-01T04:00:00Z",
+    "name": "Atlantic",
+    "also": [
+      "Halifax",
+      "San Juan"
+    ],
+    "big": true,
+    "scene": "halifax"
+  },
+  {
+    "utc": "2027-01-01T05:00:00Z",
+    "name": "Eastern",
+    "also": [
+      "New York",
+      "Toronto"
+    ],
+    "big": true,
+    "scene": "nyc"
+  },
+  {
+    "utc": "2027-01-01T06:00:00Z",
+    "name": "Central",
+    "also": [
+      "Chicago",
+      "Mexico City"
+    ],
+    "big": true,
+    "scene": "chicago"
+  },
+  {
+    "utc": "2027-01-01T07:00:00Z",
+    "name": "Denver",
+    "also": [
+      "Phoenix",
+      "Vancouver"
+    ],
+    "big": false,
+    "scene": "mountains"
+  },
+  {
+    "utc": "2027-01-01T08:00:00Z",
+    "name": "Pacific",
+    "also": [
+      "Los Angeles",
+      "Seattle"
+    ],
+    "big": true,
+    "scene": "seattle"
+  },
+  {
+    "utc": "2027-01-01T09:00:00Z",
+    "name": "Anchorage",
+    "also": [],
+    "big": false,
+    "scene": "mountains"
+  },
+  {
+    "utc": "2027-01-01T09:30:00Z",
+    "name": "Marquesas",
+    "also": [],
+    "big": false,
+    "scene": "islands"
+  },
+  {
+    "utc": "2027-01-01T10:00:00Z",
+    "name": "Honolulu",
+    "also": [
+      "Tahiti"
+    ],
+    "big": false,
+    "scene": "islands"
+  },
+  {
+    "utc": "2027-01-01T11:00:00Z",
+    "name": "Pago Pago",
+    "also": [],
+    "big": false,
+    "scene": "islands"
+  }
+]

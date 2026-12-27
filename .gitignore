@@ -1,0 +1,14 @@
+target/
+__pycache__/
+dist/
+run/
+run-test/
+site.conf
+publish_key
+cameras.json
+guests.json
+*.key
+.env
+photos/
+stage.json
+*.log

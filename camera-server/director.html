@@ -1,0 +1,761 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Platform Camera</title>
+<style>
+:root{--navy:#10142b;--deep:#0a0d1f;--panel:#1b1f42;--line:#363b66;--cream:#fff1d7;--melon:#ff9878;--mint:#76e2d1;--lilac:#c1c0de;
+  --sign:"Bahnschrift","DIN Alternate","Roboto Condensed","Arial Narrow","Noto Sans",sans-serif;--gap:12px}
+*{box-sizing:border-box;margin:0}
+[hidden]{display:none!important}
+html{background:var(--navy);color:var(--cream);font:17px/1.35 var(--sign);-webkit-text-size-adjust:100%}
+body{min-height:100vh;overflow-wrap:anywhere}
+button,input,select{font:inherit;color:inherit}
+button{min-height:56px;padding:8px 18px;border:2px solid var(--line);border-radius:12px;background:var(--panel);cursor:pointer;
+  touch-action:manipulation;user-select:none;-webkit-user-select:none;font-weight:600;position:relative;overflow:hidden;overflow-wrap:normal}
+button:hover{border-color:var(--lilac)}
+button:active{transform:translateY(2px)}
+button:disabled{opacity:.45;cursor:default;transform:none}
+:focus-visible{outline:3px solid var(--mint);outline-offset:3px}
+input,select{width:100%;min-height:54px;padding:8px 14px;border:2px solid var(--line);border-radius:12px;background:var(--deep)}
+label{display:block;color:var(--lilac);margin-top:14px}
+h2{font-size:22px;margin:4px 0 12px}
+p{max-width:62ch}
+.small{color:var(--lilac);font-size:15px}
+.num{font-variant-numeric:tabular-nums}
+
+/* the way in */
+#login{max-width:460px;margin:8vh auto;padding:20px}
+#login .sign{background:var(--cream);color:var(--navy);border-radius:18px;overflow:hidden;margin-bottom:22px}
+#login .sign b{display:block;font-size:38px;line-height:1.05;padding:18px 22px 14px}
+#login .sign span{display:block;background:var(--mint);padding:8px 22px;font-weight:600}
+#login p{margin-top:14px}
+#login button{width:100%;margin-top:14px;background:var(--cream);border-color:var(--cream);color:var(--navy);font-size:20px}
+
+/* the platform sign: what is on air, what is next */
+#desk{position:sticky;top:0;z-index:5;background:var(--deep);padding:10px;padding-top:max(10px,env(safe-area-inset-top));box-shadow:0 6px 18px #0008}
+#sign{border-radius:16px;overflow:hidden;background:var(--panel);border:2px solid var(--line)}
+#air,#nextrow{display:grid;grid-template-columns:minmax(0,1fr) 128px;gap:10px;align-items:center;padding:10px 10px 10px 14px}
+#sign .tag{font-size:14px;font-weight:700;letter-spacing:.09em}
+#sign .who{font-size:27px;font-weight:700;line-height:1.1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sign .what{font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-height:1.35em}
+#sign button{min-height:72px;font-size:22px;padding:4px 8px;line-height:1.05}
+#air .tag,#air .what{color:var(--lilac)}
+#offair{border-color:var(--lilac)}
+#aihost{display:flex;gap:12px;align-items:center;justify-content:space-between;margin:0 0 14px;padding:10px 12px;border:1px solid var(--line);border-radius:10px}
+#aihost[hidden]{display:none}#aihost button{flex:none}#aihost p{margin:6px 0 0}
+#aistop.stop{background:var(--melon);border-color:var(--navy);color:var(--navy)}
+#sign.live{border-color:var(--cream)}
+#sign.live #air{background:var(--cream);color:var(--navy)}
+#sign.live #air .tag{color:var(--navy)}
+#sign.live #air .tag::before{content:"";display:inline-block;width:13px;height:13px;border-radius:50%;background:#e0452a;margin-right:7px;vertical-align:-1px;animation:lamp 1.6s infinite}
+#sign.live #air .what{color:#4c4a63}
+#sign.live #offair{background:var(--melon);border-color:var(--navy);border-width:3px;color:var(--navy)}
+#nextrow{border-top:2px solid var(--line)}
+#nextrow .tag{color:var(--lilac)}
+#sign.queued #nextrow{background:#1d4a55}
+#sign.queued #nextrow .tag{color:var(--mint)}
+#sign.queued #take{background:var(--mint);border-color:var(--mint);color:var(--navy)}
+#nextrow .who{font-size:22px}
+#airpic{display:none}
+#warn{background:var(--melon);color:var(--navy);font-weight:600;padding:9px 14px}
+#closes{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:8px 10px 8px 14px;background:var(--panel)}
+#closes button{min-height:48px;font-size:17px}
+#route{display:flex;justify-content:space-between;gap:10px;align-items:baseline;padding:9px 4px 0;color:var(--lilac);font-size:15px}
+#route b{color:var(--cream);font-size:17px}
+#ticks{display:none}
+@keyframes lamp{50%{opacity:.35}}
+#lost{background:#e0452a;color:#fff;font-weight:700;padding:10px 14px;border-radius:12px;margin-bottom:8px}
+body.lost #sign{opacity:.55}
+
+/* work area */
+#work{padding:14px 12px 100px}
+#tabs{position:fixed;left:0;right:0;bottom:0;z-index:6;display:grid;grid-template-columns:repeat(4,1fr);background:var(--deep);
+  border-top:2px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+#tabs button{border:0;border-radius:0;background:none;color:var(--lilac);min-height:66px;padding:4px}
+#tabs button[aria-selected=true]{color:var(--navy);background:var(--cream)}
+#tabs i{font-style:normal;background:var(--melon);color:var(--navy);border-radius:20px;padding:1px 9px;margin-left:5px}
+@media (max-width:559px){#tabs i{position:absolute;top:5px;right:5px;padding:0 7px;font-size:14px}}
+#grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(100%,264px),1fr))}
+.card{background:var(--panel);border:2px solid var(--line);border-radius:16px;overflow:hidden;display:flex;flex-direction:column}
+.card.live{border-color:var(--melon)}
+.card.next{border-color:var(--mint)}
+.pic{position:relative;aspect-ratio:16/9;background:var(--deep);display:grid;place-items:center;color:var(--lilac);text-align:center;padding:10px;overflow:hidden}
+.pic img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+/* viewers see rows 130 to 589 of 720 */
+.pic.on::before,.pic.on::after{content:"";position:absolute;left:0;right:0;height:18.056%;background:#0a0d1fc4;z-index:1}
+.pic.on::before{top:0;border-bottom:2px solid var(--cream)}
+.pic.on::after{bottom:0;border-top:2px solid var(--cream)}
+.pic .badge{position:absolute;z-index:2;left:8px;top:8px;background:var(--navy);color:var(--cream);border-radius:8px;padding:3px 11px;font-weight:700;font-size:20px;border:2px solid var(--cream)}
+.card.live .badge,.card.next .badge{border-color:transparent}
+.card.live .badge{background:var(--melon);color:var(--navy)}
+.card.next .badge{background:var(--mint);color:var(--navy)}
+.pic .kind{position:absolute;z-index:2;right:8px;top:8px;background:var(--lilac);color:var(--navy);border-radius:8px;padding:3px 9px;font-weight:700;font-size:15px}
+.pic .kind.concert{background:var(--mint)}
+.pic .src{position:absolute;z-index:2;left:0;right:0;bottom:0;background:var(--melon);color:var(--navy);font-size:14px;font-weight:600;padding:3px 8px}
+.body{padding:12px;display:flex;flex-direction:column;gap:8px;flex:1}
+.body>.row:not([hidden]){margin-top:auto}.body>.row~.row{margin-top:0}
+.body .title{font-size:20px;font-weight:700;line-height:1.15}
+.card.obs{grid-column:1/-1}
+.card.obs .go{margin-top:0}
+@media (min-width:560px){.card.obs .body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;column-gap:18px}
+  .card.obs .go{grid-column:2;grid-row:1/4}.card.obs .row{grid-column:2}.card.obs .flag{grid-column:1/-1}}
+/* many cameras on a phone: a low card with picture and button, the rest behind More */
+@media (max-width:559px){
+  #grid.dense .card:not(.obs):not(.open){display:grid;grid-template-columns:44% minmax(0,1fr)}
+  #grid.dense .card:not(.obs):not(.open) .body{padding:8px 10px;gap:6px}
+  #grid.dense .card:not(.obs):not(.open) :is(.meter,.says,.health,.who,.row button:not(.more,.wallb)){display:none}
+  #grid.dense .card:not(.obs):not(.open) .pic{aspect-ratio:auto;min-height:100%}
+  #grid.dense .card:not(.obs):not(.open) .pic img{object-fit:contain}
+  #grid.dense .card:not(.obs):not(.open) .pic.on::before,#grid.dense .card:not(.obs):not(.open) .pic.on::after{display:none}
+  #grid.dense .card:not(.obs):not(.open) .title{font-size:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #grid.dense .card:not(.obs):not(.open) .go{min-height:60px;font-size:20px;margin:0}
+  #grid.dense .card:not(.obs):not(.open) .go small{display:none}
+  #grid.dense .card:not(.obs):not(.open) .row button{min-height:46px;padding:2px;flex:1 1 56px;line-height:1.1}
+}
+/* the party wall: the tiles stand like on the screen */
+#wallbox{background:var(--panel);border:2px solid var(--line);border-radius:16px;padding:12px;margin-bottom:14px;display:grid;gap:10px}
+#wallbox.live{border-color:var(--melon)}#wallbox.next{border-color:var(--mint)}
+#wallbox h2{margin:0}#wallbox .go{margin:0;min-height:64px}#wallbox.next .go{background:var(--mint);border-color:var(--mint)}
+#tiles{display:grid;gap:5px;grid-template-columns:1fr 1fr;grid-auto-rows:minmax(0,1fr);aspect-ratio:1280/520;max-height:300px}
+#tiles[data-n="3"] button:first-child{grid-row:span 2}
+#tiles button{min-height:0;padding:0;border-width:3px;border-radius:10px;background:var(--deep);text-align:left}
+#tiles button[aria-pressed=true]{border-color:var(--mint)}
+#tiles img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.75}
+#tiles b{position:absolute;left:0;top:0;background:var(--navy);padding:1px 9px;border-radius:0 0 8px 0;font-size:17px}
+#tiles .main1{position:absolute;right:0;top:0;background:var(--cream);color:var(--navy);padding:1px 8px;border-radius:0 0 0 8px;font-size:14px}
+#tiles .is{position:absolute;left:0;right:0;bottom:0;background:#0a0d1fd9;padding:2px 8px;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#tiles .is.bad{background:var(--melon);color:var(--navy)}
+#wallbox .row button{min-height:52px}
+.wallb[aria-pressed=true]{border-color:var(--mint)}
+@media (max-width:559px){#tiles{aspect-ratio:1280/640}#wallbox .row button{flex:1 1 29%}}
+#airshows{font-size:15px;font-weight:600}
+#airshows:empty{display:none}
+
+/* people who want to join */
+#asking{margin-bottom:22px}
+#asklist{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(min(100%,430px),1fr))}
+#asking .ask{border:2px solid var(--mint);border-radius:16px;background:var(--panel);padding:12px 14px;align-content:start;display:grid;gap:4px 14px;grid-template-columns:minmax(0,1fr)}
+#asking .code{font-size:24px;font-weight:700;letter-spacing:.03em;color:var(--mint)}
+#asking .row{margin-top:8px}
+#askall{margin-top:10px}
+@media (min-width:560px){#asking .ask{grid-template-columns:minmax(0,1fr) auto}#asking .ask .row{grid-column:2;grid-row:1/6;align-content:center;margin:0}#asking .row button{flex:0 0 auto;min-width:110px;min-height:64px}}
+.theirs{unicode-bidi:isolate}
+#find{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+#find input{flex:1 1 200px;width:auto}
+#find div{display:flex;gap:8px;flex:1 1 320px}
+#find button{flex:1 1 0;padding:6px 8px;font-size:16px}
+#find button[aria-pressed=true]{background:var(--lilac);border-color:var(--lilac);color:var(--navy)}
+.meter{height:12px;border-radius:6px;background:var(--deep);overflow:hidden}
+.meter div{height:100%;width:0;background:var(--mint);transition:width .4s}
+.meter.loud div{background:var(--melon)}
+.flag{background:var(--melon);color:var(--navy);border-radius:8px;padding:6px 10px;font-weight:600;font-size:15px}
+.go{width:100%;min-height:76px;font-size:23px;margin:4px 0;background:var(--cream);border-color:var(--cream);color:var(--navy);line-height:1.1}
+.go small{display:block;font-size:14px;font-weight:500}
+.go:disabled{background:none;color:var(--lilac);border-color:var(--line);opacity:1}
+.card.next .go{background:var(--mint);border-color:var(--mint)}
+.go::before{content:"";position:absolute;inset:0;background:var(--melon);transform:scaleX(0);transform-origin:left}
+.go.holding::before{transform:scaleX(1);transition:transform .9s linear}
+.go span{position:relative}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.row button{flex:1 1 84px;font-size:16px;padding:8px 6px}
+.armed{background:var(--melon)!important;color:var(--navy)!important;border-color:var(--melon)!important}
+.list{list-style:none;padding:0;margin:0}
+.list li{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)}
+.list button{flex:none;font-size:16px}
+section>h2:not(:first-child),details{margin-top:26px}
+summary{min-height:48px;display:flex;align-items:center;cursor:pointer;font-weight:600;color:var(--lilac)}
+#photogrid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr))}
+section>p{margin-bottom:14px}
+.photo{align-content:start;background:var(--cream);color:var(--navy);border-radius:10px;padding:10px;display:grid;gap:10px}
+.photo img{width:100%;display:block;border-radius:4px;background:#0003;min-height:80px}
+.photo input{background:#fff;color:var(--navy);border-color:#c4bdae}
+.photo .yes{background:var(--mint);border-color:var(--mint);color:var(--navy)}
+.photo .no{background:none;color:var(--navy);border-color:#c4bdae}
+.photo .small{color:#55536e}
+#gain{display:grid;grid-template-columns:76px 1fr 76px;gap:14px;align-items:center;max-width:620px}
+#gain button{font-size:30px;min-height:76px}
+#gain input{padding:0;min-height:60px;accent-color:var(--mint);border:0;background:none}
+#db{font-size:44px;font-weight:700}
+.stop{border:2px solid var(--line);border-radius:16px;padding:14px;margin-bottom:12px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;max-width:720px}
+.stop.on{border-color:var(--mint)}
+.stop .title{font-size:20px;font-weight:700}
+.stop .row{grid-column:1/-1}
+.switch{width:104px}
+.switch[aria-checked=true]{background:var(--mint);border-color:var(--mint);color:var(--navy)}
+dialog{margin:auto;width:min(480px,calc(100vw - 24px));background:var(--panel);color:var(--cream);border:2px solid var(--lilac);border-radius:18px;padding:18px}
+dialog::backdrop{background:#0a0d1fd0}
+dialog .row{margin-top:18px}
+.main{background:var(--cream)!important;border-color:var(--cream)!important;color:var(--navy)}
+#toast{position:fixed;z-index:9;left:12px;right:12px;bottom:84px;margin:auto;max-width:560px;background:var(--cream);color:var(--navy);border-radius:14px;
+  padding:14px 14px 14px 18px;display:flex;gap:12px;align-items:center;justify-content:space-between;box-shadow:0 8px 30px #000a;border-left:10px solid var(--melon)}
+#toast button{min-height:48px;background:var(--navy);color:var(--cream)}
+#keys{display:none}
+
+/* wide: desktop and VR overlay. The sign stands on the left and never scrolls away. */
+@media (min-width:820px){
+  #app{display:grid;grid-template-columns:clamp(330px,34vw,440px) minmax(0,1fr);height:100vh}
+  #desk{position:static;padding:14px;display:flex;flex-direction:column;overflow-y:auto;box-shadow:none;border-right:2px solid var(--line)}
+  #air,#nextrow{grid-template-columns:minmax(0,1fr);gap:8px;padding:12px 14px}
+  #sign .who{font-size:34px}#nextrow .who{font-size:27px}
+  #sign button{min-height:84px;font-size:29px}
+  #sign #closes button{min-height:48px;font-size:17px}
+  #sign.live #airpic{display:block;width:100%;aspect-ratio:1280/460;object-fit:cover;border-radius:8px;background:#0002}
+  #route{padding-top:14px;flex-wrap:wrap}
+  #ticks{display:flex;gap:3px;padding-top:10px}
+  #ticks i{flex:1;height:12px;border-radius:2px;background:#fff3}
+  #ticks i.past{background:var(--melon)}
+  #ticks i.here{height:20px;margin-top:-4px;background:var(--cream)}
+  #work{overflow-y:auto;padding:0 18px 30px}
+  #tabs{position:sticky;top:0;margin:0 -18px 16px;border-top:0;border-bottom:2px solid var(--line)}
+  #tabs button{min-height:60px}
+  #toast{left:auto;right:20px;bottom:20px}
+}
+@media (min-width:820px) and (max-height:700px){
+  #desk{padding:10px}
+  #air,#nextrow{padding:8px 12px;gap:6px}
+  #sign .who{font-size:28px}#nextrow .who{font-size:24px}
+  #sign button{min-height:76px;font-size:26px}
+  #sign.live #airpic{aspect-ratio:1280/330}
+}
+@media (min-width:1200px) and (hover:hover){#keys{display:block;margin-top:auto;padding-top:16px}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}.meter div{transition:none}}
+</style>
+</head>
+<body>
+<div id="login" hidden>
+  <div class="sign"><b>Platform Camera</b><span>Director</span></div>
+  <label for="key">Director key</label>
+  <input id="key" type="password" autocomplete="current-password" autocapitalize="characters" spellcheck="false" maxlength="40">
+  <button id="enter">Open the desk</button>
+  <p id="loginmsg" class="flag" role="alert"></p>
+  <p class="small">This browser remembers the key until you log out.</p>
+</div>
+
+<div id="app" hidden>
+  <div id="desk">
+    <div id="lost" role="alert" hidden>No contact with the server. What you see may be old.</div>
+    <div id="sign">
+      <div id="air">
+        <div aria-live="polite"><div class="tag" id="airtag"></div><div class="who" id="airwho"></div><div class="what theirs" id="airwhat"></div><div id="airshows"></div></div>
+        <img id="airpic" alt="What viewers see">
+        <button id="offair">OFF AIR</button>
+      </div>
+      <div id="warn" role="alert" hidden></div>
+      <div id="closes" hidden><span class="num" id="closestext"></span><button id="keep">Keep it on</button></div>
+      <div id="nextrow">
+        <div><div class="tag">NEXT</div><div class="who" id="nextwho"></div><div class="what" id="nextwhat"></div></div>
+        <button id="take">TAKE</button>
+      </div>
+    </div>
+    <div id="route"><span>Next midnight <b id="stopname"></b></span><b class="num" id="stopin"></b></div>
+    <div id="ticks" aria-hidden="true"></div>
+    <p id="keys" class="small">Keys: 1 to 9 line up a camera, 0 OBS, G take, X off air</p>
+  </div>
+  <div id="work">
+    <div id="tabs" role="tablist">
+      <button role="tab" data-tab="cams">Cameras<i id="askcount" hidden></i></button>
+      <button role="tab" data-tab="photos">Photos<i id="photocount" hidden></i></button>
+      <button role="tab" data-tab="sound">Sound</button>
+      <button role="tab" data-tab="times">Schedule</button>
+    </div>
+    <section id="cams">
+      <p id="noscreen" class="flag" hidden>The new radio screen is not running, so nothing you take will be seen. Switch the radio on first.</p>
+      <p id="novideo" class="flag" hidden>The video server does not answer. Cameras you accept cannot send yet, and nobody can be cut off.</p>
+      <div id="wallbox" hidden>
+        <h2>Party wall</h2>
+        <p id="wallsays"></p>
+        <div id="tiles" role="group" aria-label="Cameras on the wall"></div>
+        <div class="row" id="wallrow"></div>
+      </div>
+      <div id="asking" hidden>
+        <h2 id="askinghead"></h2>
+        <div id="asklist"></div>
+        <button id="askall" hidden></button>
+      </div>
+      <div id="aihost" hidden>
+        <div><b>AI on the host</b> <span id="aisays" class="num"></span><p id="aiproblem" class="flag" hidden></p></div>
+        <button id="aistop"></button>
+      </div>
+      <div id="find" role="group" aria-label="Find a camera" hidden>
+        <input id="search" type="search" placeholder="Search name, place, code" aria-label="Search" autocomplete="off" maxlength="40">
+        <div><button data-show="all">All</button><button data-show="sending">Sending now</button><button data-show="party">Party</button><button data-show="concert">Concert</button></div>
+      </div>
+      <p id="nomatch" class="small" hidden>No camera fits this search.</p>
+      <div id="grid"></div>
+      <h2>Not here right now</h2>
+      <ul class="list" id="away"></ul>
+      <h2>What happened</h2>
+      <ul class="list" id="events"></ul>
+      <h2>New requests</h2>
+      <p id="doorsays" class="small"></p>
+      <div class="row" id="door"></div>
+      <h2>This browser</h2>
+      <button id="logout">Log out of this browser</button>
+    </section>
+    <section id="photos" hidden>
+      <h2>Photos waiting for you</h2>
+      <p id="nophotos" class="small">None. When you ask a camera for a photo, it arrives here. Only the ones you approve become postcards on the screen.</p>
+      <div id="photogrid"></div>
+    </section>
+    <section id="sound" hidden>
+      <h2>Room sound under the music</h2>
+      <p class="small">The sound of the room is already kept under the music. This makes it quieter or louder, starting at 0.</p>
+      <p id="db" class="num"></p>
+      <div id="gain"><button id="quieter" aria-label="Quieter">&minus;</button>
+        <input id="slider" type="range" min="-20" max="12" step="1" aria-label="Room sound in dB"><button id="louder" aria-label="Louder">+</button></div>
+    </section>
+    <section id="times" hidden>
+      <h2>Open a camera by itself</h2>
+      <p class="small">Off until you switch it on. If the camera is late, it opens as soon as it sends a picture. Off air always wins.</p>
+      <div id="schedule"></div>
+      <button id="addstop">Add a time</button>
+    </section>
+  </div>
+</div>
+
+<dialog id="textbox"><h2 id="texttitle"></h2><label id="textlabel" for="textvalue"></label><input id="textvalue" autocomplete="off">
+  <div class="row"><button data-close>Cancel</button><button id="textsave" class="main">Save</button></div></dialog>
+<dialog id="stopbox"><h2>Open a camera</h2>
+  <label for="sfeed">Camera</label><select id="sfeed"></select>
+  <div id="smores"></div>
+  <label for="sstop">Midnight</label><select id="sstop"></select>
+  <label for="sbefore">Seconds before midnight</label><input id="sbefore" type="number" inputmode="numeric" min="-600" max="3600">
+  <label for="sminutes">Minutes on air</label><input id="sminutes" type="number" inputmode="decimal" min="0.5" max="120" step="0.5">
+  <label for="scaption">Caption on the screen</label><input id="scaption" maxlength="60" autocomplete="off">
+  <div class="row"><button data-close>Cancel</button><button id="ssave" class="main">Save</button></div></dialog>
+<div id="toast" role="alert" hidden><span id="toasttext"></span><button id="toastok">OK</button></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const HOLD = 900;                               // ms to hold a camera's button to take it without lining it up
+let key = "", S = null, stops = [], heard = 0, asked = 0, applied = 0, timer = 0, seenAlert = 0, sliding = 0;
+const memory = {
+  get(k){ try { return localStorage.getItem(k) || ""; } catch { return ""; } },
+  set(k, v){ try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch {} },
+};
+
+/* Everything from outside goes in as text, never as markup. */
+function el(tag, cls, text){ const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function put(e, text){ if (e.textContent !== String(text)) e.textContent = text; }
+function press(text, fn, cls){ const b = el("button", cls, text); b.type = "button"; b.addEventListener("click", fn); return b; }
+function sure(text, question, fn, cls){          // for what cannot be undone: asks once more on the same button
+  let t = 0;
+  const b = press(text, () => {
+    if (b.classList.contains("armed")) { clearTimeout(t); b.classList.remove("armed"); put(b, text); fn(); }
+    else { b.classList.add("armed"); put(b, question); t = setTimeout(() => { b.classList.remove("armed"); put(b, text); }, 3500); }
+  }, cls);
+  return b;
+}
+const pad = n => String(n).padStart(2, "0");
+function span(s){ s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600); return (h ? h + ":" : "") + pad(Math.floor(s / 60) % 60) + ":" + pad(s % 60); }
+const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+function toast(text){ put($("toasttext"), text); $("toast").hidden = false; }
+
+/* ---- server */
+async function call(path, body, raw){
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), 8000);
+  try {
+    const r = await fetch("/cam/api/" + path, {method: body ? "POST" : "GET", body: body && JSON.stringify(body), signal: stop.signal,
+      cache: "no-store", credentials: "omit", headers: {Authorization: "Director " + key, ...(body && {"Content-Type": "application/json"})}});
+    if (r.ok && raw) return await r.blob();
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw Object.assign(new Error(d.error || "The server is not answering properly (" + r.status + ")"), {status: r.status});
+    return d;
+  } finally { clearTimeout(t); }
+}
+function apply(state, turn){ if (turn >= applied) { applied = turn; S = state; heard = Date.now(); draw(); } }
+async function act(path, body){
+  const turn = ++asked;
+  try { apply(await call(path, body), turn); return true; }
+  catch (e) { toast(e.status ? e.message : "That did not reach the server. Try again."); if (e.status === 401) logout(e.message); else poll(); return false; }
+}
+async function poll(){
+  clearTimeout(timer);
+  if (!key) return;
+  const turn = ++asked;
+  try {
+    apply(await call(document.hidden ? "state?hidden" : "state"), turn);
+    if (!stops.length) { stops = (await call("stops")).stops; drawTicks(); }
+  } catch (e) { if (e.status === 401) return logout(e.message); }
+  clearTimeout(timer);
+  timer = setTimeout(poll, document.hidden ? 4000 : 1000);
+}
+setInterval(() => { const lost = !!S && Date.now() - heard > 5000; $("lost").hidden = !lost; document.body.classList.toggle("lost", lost); }, 500);
+
+/* ---- pictures need the key too, so they are fetched and shown as blobs */
+let loading = 0; const queue = [];              // at most three at a time, and only what can be seen
+function picture(img, path){
+  if (img.dataset.path === path) return;
+  const box = img.getBoundingClientRect();
+  if (!box.height || box.bottom < -200 || box.top > innerHeight + 200) return;
+  img.dataset.path = path;
+  queue.push([img, path]); load();
+}
+async function load(){
+  if (loading >= 3 || !queue.length) return;
+  const [img, path] = queue.shift();
+  loading++;
+  try {
+    const url = URL.createObjectURL(await call(path.split("#")[0], null, true)), old = img.src;
+    if (img.dataset.path !== path) URL.revokeObjectURL(url);
+    else { img.src = url; if (old) setTimeout(() => URL.revokeObjectURL(old), 500); }
+  } catch { if (img.dataset.path === path) img.dataset.path = ""; }
+  loading--; load();
+}
+
+/* ---- choosing */
+const cam = feed => S.cameras.find(c => c.feed === feed);
+const short = feed => feed === "obs" ? "OBS" : feed.slice(4);
+const nameOf = feed => feed === "wall" ? "Party wall" : feed === "obs" ? "OBS" : "Camera " + short(feed);
+const onAir = () => !S.on_air ? [] : S.on_air.wall.length ? S.on_air.wall : [S.on_air];          // one entry for each camera
+const isOn = feed => onAir().some(w => w.feed === feed);
+const sends = feed => feed === "obs" || !!(cam(feed) || {}).ready;
+const words = feed => { if (feed === "obs" || feed === "wall") return memory.get("obs caption"); const c = cam(feed);
+  return !c ? "" : c.caption || (c.guest ? c.guest.place || c.label : c.instance || c.label); };      // never what a guest can change later
+const lineUp = feed => act("next", {feed});
+function take(feed){ if (feed) act("take", {feed, caption: words(feed), seen: S.on_air ? S.on_air.id : null}); }
+const offAir = () => act("off", {});
+
+/* A camera's big button: one press lines it up, a second press takes it, holding takes it at once. */
+function goButton(feed){
+  const b = el("button", "go"), text = el("span"), big = el("b"), small = el("small");
+  b.type = "button"; text.append(big, small); b.append(text);
+  let t = 0, held = false, lined = 0;
+  const let_go = () => { clearTimeout(t); t = 0; b.classList.remove("holding"); };
+  b.addEventListener("pointerdown", e => { if (e.button || b.disabled) return; held = false; b.classList.add("holding");
+    t = setTimeout(() => { held = true; let_go(); take(feed); }, HOLD); });
+  for (const n of ["pointerup", "pointercancel", "pointerleave"]) b.addEventListener(n, let_go);
+  b.addEventListener("contextmenu", e => e.preventDefault());
+  b.addEventListener("click", () => {
+    if (held) { held = false; return; }
+    if (S.next !== feed) { lined = Date.now(); lineUp(feed); }
+    else if (Date.now() - lined > 700) take(feed);              // a nervous double press only lines it up
+  });
+  b.show = (a, z, off) => { put(big, a); put(small, z); small.hidden = !z; b.disabled = off; if (off) let_go(); };
+  return b;
+}
+
+function askText(title, label, value, max, done){
+  put($("texttitle"), title); put($("textlabel"), label); $("textvalue").value = value; $("textvalue").maxLength = max;
+  $("textsave").onclick = () => { $("textbox").close(); done($("textvalue").value); };
+  $("textbox").showModal(); $("textvalue").select();
+}
+function editCaption(feed){
+  askText("Caption for " + nameOf(feed), "Shown on the radio screen", (onAir().find(w => w.feed === feed) || {caption: words(feed)}).caption, 60, v => {
+    if (feed !== "obs") return act("camera", {n: cam(feed).n, caption: v});
+    memory.set("obs caption", v);
+    if (isOn("obs")) act("caption", {feed, caption: v}); else draw();
+  });
+}
+
+/* ---- cards: made once, then only updated, so a button never moves away under a finger */
+const cards = new Map();
+function makeCard(feed){
+  const c = {root: el("div", "card"), pic: el("div", "pic"), img: el("img"), none: el("span"), badge: el("div", "badge"), kind: el("div", "kind"), src: el("div", "src", "Preview not checked"), title: el("div", "title"),
+    who: el("div", "small who"), meter: el("div", "meter"), bar: el("div"), health: el("div", "small num health"), flag: el("div", "flag"), says: el("div", "small says"), go: goButton(feed)};
+  const body = el("div", "body"), row = el("div", "row"), more = el("div", "row"), n = feed === "obs" ? 0 : +feed.slice(4);
+  c.img.alt = ""; c.img.hidden = true; c.meter.append(c.bar); c.pic.append(c.none, c.img, c.badge, c.kind, c.src);
+  c.title.classList.add("theirs"); c.who.classList.add("theirs");
+  put(c.badge, n || "OBS");
+  c.wall = press("", () => isOn(feed) && S.on_air.wall.length ? act("off", {feed}) : act("wall", S.wall.includes(feed) ? {out: feed} : {add: feed}), "wallb");
+  row.append(c.wall, press("Caption", () => editCaption(feed)));
+  if (n) {
+    row.append(press("Get a photo", async () => { if (await act("camera", {n, photo: true})) toast("Asked camera " + n + " for a photo. It will appear under Photos."); }),
+      press("More", () => { more.hidden = !more.hidden; c.root.classList.toggle("open", !more.hidden); }, "more"));
+    more.append(press("Message", () => askText("Message to camera " + n, "Shown in their program", cam(feed).message, 120, v => act("camera", {n, message: v}))),
+      c.tag = press("", () => act("camera", {n, tag: cam(feed).tag === "party" ? "concert" : "party"})),
+      sure("Switch off", "Really switch off?", () => act("camera", {n, enabled: false})));
+    if (cam(feed).ai) more.append(c.ai = press("", () => act("camera", {n, ai: !cam(feed).ai.on})));
+    if (cam(feed).guest) more.append(sure("Throw out", "Out for good?", () => act("throw_out", {n})));
+  }
+  more.hidden = true;
+  body.append(c.title, c.who, c.go); if (n) body.append(c.meter); body.append(c.health, c.flag, c.says, row, more);
+  if (n) c.root.append(c.pic, body); else { c.root.classList.add("obs"); c.root.append(body); }
+  cards.set(feed, c);
+  const after = [...cards.keys()].filter(f => f !== feed && (f === "obs" ? 0 : +f.slice(4)) > n).sort((a, b) => a.slice(4) - b.slice(4))[0];
+  $("grid").insertBefore(c.root, after ? cards.get(after).root : null);              // OBS first, then by number
+  return c;
+}
+function drawCard(feed){
+  const c = cards.get(feed) || makeCard(feed), d = cam(feed), live = isOn(feed), next = S.next === feed;
+  c.root.hidden = false; c.root.classList.toggle("live", !!live); c.root.classList.toggle("next", next);
+  let flag = "", ready = true;
+  if (d) {
+    ready = d.ready;
+    const g = d.guest;
+    put(c.title, g ? g.name : d.instance || d.label || "No name yet");
+    put(c.who, g ? [g.place, d.instance !== g.place && d.instance, g.code].filter(Boolean).join(", ") : d.operator ? "with " + d.operator : "");
+    put(c.kind, d.tag); c.kind.classList.toggle("concert", d.tag === "concert"); put(c.tag, d.tag === "party" ? "Make it concert" : "Make it party");
+    if (c.ai && d.ai) { put(c.ai, d.ai.on ? "AI on the host: on, " + dollars(d.ai.spent) + ". Take it back" : "AI on the host: off. Allow it"); c.ai.classList.toggle("on", d.ai.on); }
+    c.src.hidden = d.checked || !d.preview;
+    c.bar.style.width = Math.max(0, Math.min(100, (d.audio_db + 60) / 60 * 100)) + "%"; c.meter.classList.toggle("loud", d.audio_db > -6);
+    put(c.health, d.state === "sending" ? Math.round(d.fps) + " fps, " + (d.kbps / 1000).toFixed(1) + " Mbit/s, sound " + (d.audio_db <= -60 ? "silent" : d.audio_db + " dB")
+      : d.state === "error" ? "Their program reports a problem" : "Connected, not sending yet");
+    flag = d.music ? "Music in the room sound. It would echo: ask them to mute the world's video player." : d.shared ? "This ticket is used from two places at once." : "";
+    c.img.hidden = !d.preview; c.pic.classList.toggle("on", !!d.preview); put(c.none, d.preview ? "" : "No picture yet");
+    if (d.preview) picture(c.img, "preview/" + d.n + "#" + d.preview);
+  } else {
+    const o = S.obs && S.obs.age < 60 ? S.obs : null, bad = o && o.state === "failed";
+    put(c.title, "Your own OBS"); put(c.who, "The stream you send with OBS");
+    put(c.health, bad ? "" : o && o.reason ? o.reason : live ? "" : next ? "Looking at the stream" : "Line it up to check the stream first");
+    flag = bad && !live ? o.reason : "";
+  }
+  c.health.hidden = !c.health.textContent; put(c.flag, flag); c.flag.hidden = !flag;
+  const w = words(feed); put(c.says, w ? "Caption: " + w : "No caption");
+  const tiled = live && S.on_air.wall.length, chosen = S.wall.includes(feed);
+  put(c.wall, tiled ? "Off the wall" : chosen ? "Not on the wall" : "Add to wall"); c.wall.setAttribute("aria-pressed", chosen);
+  c.wall.disabled = !tiled && !chosen && (!ready || S.wall.length >= 4 || live && !S.wall.length);
+  if (live) c.go.show(tiled ? "On the wall" : "On air", "", true);
+  else if (!ready) c.go.show("No picture", "", true);
+  else if (next) c.go.show("Take it", "goes on air now", false);
+  else c.go.show("Line up", "or hold to take at once", false);
+}
+function drawAir(){
+  const a = S.on_air, sign = $("sign");
+  sign.classList.toggle("live", !!a); sign.classList.toggle("queued", !!S.next);
+  put($("airtag"), a ? "ON AIR " + span(a.seconds) : "NOTHING ON AIR");
+  put($("airwho"), a ? a.name : "Radio only");
+  put($("airwhat"), !a ? "Viewers see the train" : a.wall.length ? a.wall.map(w => short(w.feed) + (w.caption ? " " + w.caption : "")).join(", ") : a.caption || "No caption");
+  put($("airshows"), a ? shows(a) : "");
+  const c = a && cam(a.feed); $("airpic").hidden = !(c && c.preview);
+  if (c && c.preview) picture($("airpic"), "preview/" + c.n + "#" + c.preview);
+  put($("warn"), a ? a.warning : ""); $("warn").hidden = !(a && a.warning);
+  $("closes").hidden = !(a && a.closes_in != null); if (a && a.closes_in != null) put($("closestext"), "Closes by itself in " + span(a.closes_in));
+  put($("nextwho"), S.next ? nameOf(S.next) : "Nobody"); put($("nextwhat"), S.next === "wall" ? "Cameras " + S.wall.map(short).join(", ") : S.next ? words(S.next) || "No caption" : "Line up a camera first");
+  $("take").disabled = !S.next || !(S.next === "wall" ? S.wall.filter(sends).length > 1 : sends(S.next));
+  put($("stopname"), S.midnight ? S.midnight.name : "none left"); put($("stopin"), S.midnight ? span(S.midnight.in) : "");
+  document.title = (S.requests.length ? "(" + S.requests.length + ") " : "") + (a ? "\u25cf " + a.name + " on air" : "Off air, Platform Camera");
+}
+/* ---- the party wall */
+const SCREEN = {live: "on the screen", reconnecting: "picture gone, waiting", starting: "opening", lost: "closed, no picture", left_out: "left out, too busy"};
+function shows(a){                               // what radio-screen really does with it
+  if (!S.screen) return "The radio screen is not running";
+  if (!a.wall.length) return {live: "On the screen now", reconnecting: "The screen has no picture right now", starting: "The screen is opening it", lost: "The screen gets no picture"}[a.screen] || "";
+  const on = a.wall.filter(w => w.screen === "live").length;
+  return on === a.wall.length ? "The screen shows all " + on : "The screen shows " + on + " of " + a.wall.length;
+}
+let picked = "", tilesWas = "", wallRowWas = ""; const tiles = new Map(), wallGo = goButton("wall");
+$("wallbox").insertBefore(wallGo, $("wallrow").nextSibling);
+function drawWall(){
+  const on = S.on_air ? S.on_air.wall : [], list = S.wall.length ? S.wall : on.map(w => w.feed), box = $("wallbox"), next = S.next === "wall";
+  const same = on.length > 0 && on.map(w => w.feed).join() === list.join(), can = list.filter(sends).length;
+  box.hidden = !list.length && S.cameras.filter(c => c.ready).length < 2;
+  box.classList.toggle("live", same); box.classList.toggle("next", next);
+  put($("wallsays"), !list.length ? "Shows 2 to 4 cameras at once. Press “Add to wall” on their cards." : list.length < 2 ? "Add at least one more camera."
+    : (same ? "On air. Press a picture to change it." : on.length ? "Changed. Viewers see this only after TAKE." : "Not on air yet.")
+      + (list.length > S.wall_max ? " The server is busy: the screen can show the first " + S.wall_max + " now." : ""));
+  $("tiles").hidden = !list.length; $("tiles").dataset.n = list.length;
+  if (tilesWas !== list.join()) {
+    tilesWas = list.join();
+    for (const [f, t] of tiles) if (!list.includes(f)) { if (t.img.src) URL.revokeObjectURL(t.img.src); t.root.remove(); tiles.delete(f); }
+    for (const f of list) {
+      if (!tiles.has(f)) {
+        const t = {root: press("", () => { picked = f; draw(); }), img: el("img"), main: el("span", "main1", "Main, sound"), is: el("span", "is theirs")};
+        t.img.alt = ""; t.root.append(t.img, el("b", "", short(f)), t.main, t.is); tiles.set(f, t);
+      }
+      $("tiles").append(tiles.get(f).root);
+    }
+  }
+  if (!list.includes(picked)) picked = list[0] || "";
+  list.forEach((f, i) => {
+    const t = tiles.get(f), d = cam(f), w = on.find(w => w.feed === f), seen = d && d.preview, bad = !sends(f) || !!(w && w.screen && w.screen !== "live" && w.screen !== "starting");
+    t.main.hidden = i > 0; t.root.setAttribute("aria-pressed", f === picked); t.root.setAttribute("aria-label", nameOf(f) + (i ? "" : ", main room"));
+    t.img.hidden = !seen; if (seen) picture(t.img, "preview/" + d.n + "#" + d.preview);
+    put(t.is, !sends(f) ? "No picture" : w && w.screen ? SCREEN[w.screen] : w ? "on air" : words(f) || nameOf(f)); t.is.classList.toggle("bad", bad);
+  });
+  const f = picked, at = list.indexOf(f), key = [f, at, list.length, isOn(f), on.length].join();
+  if (key !== wallRowWas) {
+    wallRowWas = key;
+    const b = (text, fn, off) => { const x = press(text, fn); x.disabled = !!off; return x; };
+    $("wallrow").replaceChildren(...!f ? [] : [
+      b("Main room", () => act("wall", {main: f}), !at), b("Earlier", () => act("wall", {move: f, by: -1}), !at), b("Later", () => act("wall", {move: f, by: 1}), at === list.length - 1),
+      ...on.length ? [b("Highlight", () => act("focus", {feed: f}), !isOn(f)), sure("Only this one", "Close the others?", () => take(f))] : [],
+      on.length && isOn(f) ? b("Off the wall", () => act("off", {feed: f})) : b("Take out", () => act("wall", {out: f})),
+      ...on.length ? [] : [b("Clear all", () => act("wall", {clear: true}))]]);
+  }
+  wallGo.hidden = list.length < 2;
+  if (same) wallGo.show("On air", "OFF AIR closes the whole wall", true);
+  else if (can < 2) wallGo.show("Two must be sending", "", true);
+  else if (next) wallGo.show(on.length ? "Take the change" : "Take it", "goes on air now", false);
+  else wallGo.show("Line up", "or hold to take at once", false);
+}
+
+function drawTicks(){ $("ticks").replaceChildren(...stops.map(() => el("i"))); if (S) markTicks(); }
+function markTicks(){ const at = S.midnight ? S.midnight.index - 1 : stops.length; [...$("ticks").children].forEach((t, i) => { t.className = i < at ? "past" : i === at ? "here" : ""; }); }
+
+let awayWas = "", eventsWas = "", photosWas = "", timesWas = "";
+function drawLists(){
+  const away = S.cameras.filter(c => !c.enabled || !c.connected), k = JSON.stringify(away.map(c => [c.n, c.enabled, c.label, c.instance, c.seen == null ? -1 : Math.floor(c.seen / 60)]));
+  if (k !== awayWas) { awayWas = k; $("away").replaceChildren(...away.map(c => {
+    const li = el("li"), t = el("div"); t.append(el("b", "theirs", c.n + "  " + (c.label || c.instance || "")),
+      el("div", "small", !c.enabled ? "Ticket switched off" : c.seen == null ? (c.guest ? "Accepted, " + c.guest.code + ", not connected yet" : "Never connected") : c.seen < 60 ? "Left just now" : "Left " + Math.floor(c.seen / 60) + " min ago"));
+    const both = el("div", "row"); li.append(t, both); if (c.guest) both.append(sure("Throw out", "For good?", () => act("throw_out", {n: c.n})));
+    both.append(c.enabled ? sure("Switch off", "Really?", () => act("camera", {n: c.n, enabled: false})) : press("Switch back on", () => act("camera", {n: c.n, enabled: true})));
+    return li; })); }
+  const e = JSON.stringify(S.events);
+  if (e !== eventsWas) { eventsWas = e; $("events").replaceChildren(...S.events.slice(0, 12).map(v => { const li = el("li"); li.append(el("span", "", v.text), el("span", "small num", clock(v.at))); return li; })); }
+  const alert = S.events.find(v => v.alert);
+  if (alert && alert.id > seenAlert) { if (seenAlert || Date.now() / 1000 - alert.at < 60) toast(alert.text); seenAlert = alert.id; } else if (!seenAlert) seenAlert = 1;
+  $("photocount").hidden = !S.photos.length; put($("photocount"), S.photos.length);
+  const p = S.photos.map(v => v.id).join();
+  if (p !== photosWas) { photosWas = p; drawPhotos(); }
+  const t = JSON.stringify([S.schedule, S.cameras.map(c => c.label)]);
+  if (t !== timesWas) { timesWas = t; drawTimes(); }
+}
+const photoCards = new Map();
+function drawPhotos(){
+  $("nophotos").hidden = !!S.photos.length;
+  for (const p of S.photos) if (!photoCards.has(p.id)) {
+    const d = el("div", "photo"), img = el("img"), cap = el("input"), row = el("div", "row");
+    img.alt = "Photo from camera " + p.n; cap.value = p.caption; cap.maxLength = 60; cap.placeholder = "Caption"; cap.setAttribute("aria-label", "Caption of the postcard");
+    row.append(sure("Reject", "Delete it?", () => act("photo_decide", {id: p.id, approve: false}), "no"), press("Put on screen", () => act("photo_decide", {id: p.id, approve: true, caption: cap.value}), "yes"));
+    d.append(img, el("div", "small", "Camera " + p.n + (p.from ? ", " + p.from : "") + ", " + clock(p.at)), cap, row);
+    photoCards.set(p.id, d); $("photogrid").append(d);
+  }
+  loadPhotos();
+  for (const [id, d] of photoCards) if (!S.photos.some(p => p.id === id)) { const i = d.querySelector("img"); if (i.src) URL.revokeObjectURL(i.src); d.remove(); photoCards.delete(id); }
+}
+function loadPhotos(){ if (!$("photos").hidden) for (const [id, d] of photoCards) picture(d.querySelector("img"), "photo/" + id); }
+
+/* ---- people who want to join, the newest on top */
+let askWas = "", askMoved = 0, askAll = false;
+function drawAsking(){
+  const all = S.requests, few = innerWidth >= 1200 ? 4 : 2, show = askAll ? all : all.slice(0, few);
+  $("asking").hidden = !all.length; $("askcount").hidden = !all.length; put($("askcount"), all.length);
+  put($("askinghead"), all.length === 1 ? "Somebody wants to join" : all.length + " people want to join");
+  $("askall").hidden = all.length <= few; put($("askall"), askAll ? "Show only the newest" : "Show all " + all.length);
+  const k = JSON.stringify([show.map(q => [q.code, q.twin, Math.floor(q.age / 60)]), S.free > 0]);
+  if (k === askWas) return;
+  if (show.map(q => q.code).join() !== $("asklist").dataset.codes) { askMoved = Date.now(); $("asklist").dataset.codes = show.map(q => q.code).join(); }
+  askWas = k;
+  const answer = (q, accept) => { if (Date.now() - askMoved < 700) toast("The list has just moved. Press again."); else act("request", {code: q.code, accept}); };
+  $("asklist").replaceChildren(...show.map(q => {
+    const d = el("div", "ask"), row = el("div", "row"), yes = press("Accept", () => answer(q, true), "main");
+    yes.disabled = !S.free;
+    const who = el("div");
+    who.append(el("b", "theirs", q.name)); if (q.place) who.append(", ", el("span", "theirs", q.place));
+    d.append(el("div", "code", q.code), who); if (q.note) d.append(el("div", "theirs", "“" + q.note + "”"));
+    d.append(el("div", "small num", (q.age < 60 ? "Just now" : q.age < 3600 ? Math.floor(q.age / 60) + " min ago" : Math.floor(q.age / 3600) + " h ago") + (q.program ? ", program " + q.program : "")));
+    if (q.twin) d.append(el("div", "flag", "Somebody else uses a name like this. Compare the code with the post in the thread."));
+    row.append(yes, sure("Refuse", "Say no?", () => answer(q, false))); d.append(row); return d; }));
+}
+$("askall").onclick = () => { askAll = !askAll; drawAsking(); };
+let doorWas = "";
+function drawDoor(){
+  const k = [S.door, S.free, !!S.requests.length].join(); if (k === doorWas) return; doorWas = k;
+  put($("doorsays"), (S.door ? "People can ask to join." : "Nobody new can ask to join.") + " " + S.free + " camera numbers are free." + (S.free ? "" : " Throw somebody out to make room."));
+  $("door").replaceChildren(press(S.door ? "Take no more requests" : "Take requests again", () => act("door", {open: !S.door})));
+  if (S.requests.length) $("door").append(sure("Refuse everybody who waits", "Really all of them?", () => act("door", {refuse_all: true})));
+}
+
+/* ---- AI that the host pays for */
+const dollars = v => "$" + (Math.ceil(v * 100 - 1e-6) / 100).toFixed(2);
+function drawAi(){
+  const a = S.ai; $("aihost").hidden = !a; if (!a) return;
+  const on = S.cameras.filter(c => c.ai && c.ai.on).length, day = t => new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"});
+  put($("aisays"), dollars(a.spent) + " of " + dollars(a.limit) + " spent, at most " + dollars(a.each) + " each. " + (a.stopped ? "Stopped for everybody."
+    : on + (on === 1 ? " guest" : " guests") + " switched on. " + (a.when === "before" ? "Opens " + day(a.from) + "." : a.when === "after" ? "Closed since " + day(a.until) + "." : "Open until " + day(a.until) + ".")));
+  put($("aiproblem"), a.problem); $("aiproblem").hidden = !a.problem;
+  put($("aistop"), a.stopped ? "Allow AI again" : "STOP ALL AI"); $("aistop").classList.toggle("stop", !a.stopped);
+}
+$("aistop").onclick = () => act("ai_stop", {stop: !S.ai.stopped});
+
+/* ---- finding one of twenty */
+let showOnly = "all";
+const folded = t => t.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+function fits(c){
+  if (isOn(c.feed) || S.next === c.feed || S.wall.includes(c.feed)) return true;                     // never hide what matters now
+  if (showOnly === "sending" ? !c.ready : showOnly !== "all" && c.tag !== showOnly) return false;
+  const text = folded([c.n, c.label, c.instance, c.operator, c.caption, c.guest ? [c.guest.place, c.guest.code, c.guest.note] : ""].flat().join(" "));
+  return folded($("search").value).split(/\s+/).every(w => text.includes(w));
+}
+function choose(what){ showOnly = what; for (const b of $("find").querySelectorAll("button")) b.setAttribute("aria-pressed", b.dataset.show === what); if (S) draw(); }
+for (const b of $("find").querySelectorAll("button")) b.onclick = () => choose(b.dataset.show);
+$("search").addEventListener("input", () => S && draw());
+
+function drawTimes(){
+  $("schedule").replaceChildren(...S.schedule.map(e => {
+    const what = e.more.length ? "Wall with " + [e.feed, ...e.more].map(short).join(", ") : nameOf(e.feed);
+    const d = el("div", "stop" + (e.on ? " on" : "")), t = el("div"), open = e.at - e.before;
+    const sw = press(e.on ? "On" : "Off", () => act("schedule", {...e, on: !e.on}), "switch"); sw.setAttribute("role", "switch"); sw.setAttribute("aria-checked", e.on);
+    sw.setAttribute("aria-label", "Open " + what + " at " + e.stop);
+    t.append(el("div", "title", what + " at " + e.stop + " midnight"), el("div", "small num", "Opens " + clock(open) + " your time, stays " + e.minutes + " min" + (e.caption ? ", “" + e.caption + "”" : "")),
+      el("div", "small", {waiting: "", open: "On air now", done: "Done", missed: "Missed: no picture came"}[e.status] || ""));
+    const row = el("div", "row"); row.append(press("Change", () => editStop(e)), sure("Remove", "Really remove?", () => act("schedule", {id: e.id, remove: true})));
+    d.append(t, sw, row); return d; }));
+}
+function editStop(e){
+  const opt = (v, t) => { const o = el("option", "", t); o.value = v; return o; };
+  const all = () => [...S.cameras.map(c => opt(c.feed, nameOf(c.feed) + (c.label || c.instance ? ", " + (c.label || c.instance) : ""))), opt("obs", "Your own OBS")];
+  $("sfeed").replaceChildren(...all());
+  $("sstop").replaceChildren(...stops.map(s => opt(s.name, s.name + ", " + clock(s.at).replace(/:00(?!:)/, "") + " your time")));
+  e = e || {feed: S.cameras.length ? S.cameras[0].feed : "obs", stop: S.midnight ? S.midnight.name : "", before: 75, minutes: 6, caption: "", on: true, more: []};
+  const more = [1, 2, 3].map(i => {              // the next one appears when the one before is chosen
+    const l = el("label", "", i > 1 ? "And" : "Together with (makes a party wall)"), s = el("select"); s.id = "smore" + i; l.htmlFor = s.id;
+    s.append(opt("", "Nobody"), ...all()); s.value = e.more[i - 1] || ""; return [l, s]; });
+  const chain = () => more.forEach(([l, s], i) => { const show = !i || !!more[i - 1][1].value; l.hidden = s.hidden = !show; if (!show) s.value = ""; });
+  more.forEach(([, s]) => s.onchange = chain); $("smores").replaceChildren(...more.flat()); chain();
+  $("sfeed").value = e.feed; $("sstop").value = e.stop; $("sbefore").value = e.before; $("sminutes").value = e.minutes; $("scaption").value = e.caption;
+  $("ssave").onclick = async () => { if (await act("schedule", {id: e.id, on: e.on, feed: $("sfeed").value, more: more.map(([, s]) => s.value).filter(Boolean), stop: $("sstop").value, before: +$("sbefore").value,
+    minutes: +$("sminutes").value, caption: $("scaption").value})) $("stopbox").close(); };
+  $("stopbox").showModal();
+}
+function draw(){
+  if ($("app").hidden) { $("app").hidden = false; $("login").hidden = true; }
+  drawAir(); markTicks();
+  $("noscreen").hidden = S.screen;
+  $("novideo").hidden = S.video;
+  for (const [f, c] of cards) if (f !== "obs" && (!cam(f) || c.code !== (cam(f).guest || "").code)) { c.root.remove(); cards.delete(f); }   // left, or somebody new has this number
+  const here = S.cameras.filter(c => c.enabled && c.connected || isOn(c.feed)), shown = here.filter(fits);
+  $("find").hidden = here.length < 5 && showOnly === "all" && !$("search").value; $("nomatch").hidden = !here.length || !!shown.length;
+  $("grid").classList.toggle("dense", shown.length > 4);
+  for (const c of S.cameras) if (shown.includes(c)) { drawCard(c.feed); cards.get(c.feed).code = (c.guest || "").code; } else if (cards.has(c.feed)) cards.get(c.feed).root.hidden = true;
+  drawCard("obs"); drawLists(); drawAsking(); drawDoor(); drawAi(); drawWall(); loadPhotos();
+  if (Date.now() - sliding > 2500) showGain(S.gain);
+}
+
+/* ---- sound */
+let gainTimer = 0;
+function showGain(v){ if (document.activeElement !== $("slider") || Date.now() - sliding > 2500) $("slider").value = v; put($("db"), (v > 0 ? "+" : v < 0 ? "\u2212" : "") + Math.abs(v) + " dB"); }
+function setGain(v){ v = Math.max(-20, Math.min(12, v)); sliding = Date.now(); $("slider").value = v; showGain(v); clearTimeout(gainTimer); gainTimer = setTimeout(() => act("gain", {db: v}), 250); }
+$("slider").addEventListener("input", () => setGain(+$("slider").value));
+$("quieter").onclick = () => setGain(+$("slider").value - 1);
+$("louder").onclick = () => setGain(+$("slider").value + 1);
+
+/* ---- the rest */
+function tab(name){ for (const b of $("tabs").children) { const on = b.dataset.tab === name; b.setAttribute("aria-selected", on); $(b.dataset.tab).hidden = !on; } }
+for (const b of $("tabs").children) b.onclick = () => { tab(b.dataset.tab); (innerWidth >= 820 ? $("work") : window).scrollTo(0, 0); };
+for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.closest("dialog").close();
+$("offair").onclick = offAir;
+$("take").onclick = () => take(S.next);
+$("keep").onclick = () => act("keep", {});
+$("addstop").onclick = () => editStop(null);
+$("toastok").onclick = () => { $("toast").hidden = true; };
+$("logout").onclick = () => logout("");
+document.addEventListener("keydown", e => {
+  if (!S || e.repeat || e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]") || /^(INPUT|SELECT)$/.test(e.target.tagName)) return;
+  if (/^[0-9]$/.test(e.key)) { const f = e.key === "0" ? "obs" : "cam/" + e.key, c = cam(f); if (f === "obs" || c && c.ready) lineUp(f); }
+  else if (e.key === "g" || e.key === "G") { if (!$("take").disabled) take(S.next); }
+  else if (e.key === "x" || e.key === "X") offAir();
+});
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+function loginSays(text){ put($("loginmsg"), text); $("loginmsg").hidden = !text; }
+function logout(msg){ key = ""; S = null; memory.set("director key", ""); clearTimeout(timer); $("app").hidden = true; $("toast").hidden = true; $("login").hidden = false; loginSays(msg); $("key").value = ""; }
+async function enter(){
+  key = $("key").value.trim().toUpperCase().replace(/^DIRECTOR\s+/, ""); if (!key) return;
+  loginSays("");
+  try { apply(await call("state"), ++asked); memory.set("director key", key); $("key").value = ""; poll(); }
+  catch (e) { key = ""; loginSays(e.status ? e.message : "The server is not answering"); }
+}
+$("enter").onclick = enter;
+$("key").addEventListener("keydown", e => { if (e.key === "Enter") enter(); });
+tab("cams"); choose("all"); showGain(0); loginSays("");
+key = memory.get("director key");
+if (key) poll(); else $("login").hidden = false;
+</script>
+</body>
+</html>

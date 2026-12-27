@@ -1,0 +1,138 @@
+#!/bin/bash
+# radio on | off | toggle | status
+# radio comments [a|vrg] on | off | toggle      radio sounds on | off | toggle
+# radio live obs|cam/N [caption] | off
+# radio live wall cam/N[=caption] cam/N[=caption] ...      2 to 4 cameras side by side, the first is the one heard
+# Switches the r/a/dio stream. It uses its own stream name, so OBS ("test") is never touched.
+# If the camera server is set up (a site.conf is there), "on" and "off" start and stop cameras.py as well. The radio never
+# waits for it and never depends on it.
+cd "$(dirname "$(readlink -f "$0")")" || exit 1
+mkdir -p run
+URL="https://radio.example.org/hls/YOUR-VIEW-KEY/radio/index.m3u8"
+LINK="rtspt://radio.example.org/radio"   # served by MediaMTX, see rtsp/
+
+running() { ! flock -n run/lock true; }   # the streamer holds this lock while it lives
+live() { curl -s -m 5 "$URL" | grep -q '\.ts'; }
+
+# ---- the camera server (cameras.py), only if its site.conf is there
+cameras_find() {   # sets CAMERAS and CONF: the same places in which cameras.py looks for site.conf
+  local d f
+  for d in "$HOME/platform-camera" "$PWD" "$PWD/cameras_server" "$PWD/../cameras_server" "$PWD/../camera-server"; do
+    [ -f "$d/cameras.py" ] || continue
+    for f in "${PLATFORM_CAMERA_CONF:-}" "$d/site.conf" "$d/../site.conf" "$HOME/platform-camera/site.conf"; do
+      if [ -n "$f" ] && [ -f "$f" ]; then CAMERAS=$d/cameras.py CONF=$f; return 0; fi
+    done
+  done
+  return 1
+}
+cameras_pid() {   # prints the number of the running cameras.py. No lock is tried here: that could disturb its start
+  local pid; { read -r pid < run/cameras.pid; } 2>/dev/null; [ -n "$pid" ] && grep -qa 'cameras\.py' "/proc/$pid/cmdline" 2>/dev/null && echo "$pid"
+}
+cameras_on() {
+  cameras_find && ! cameras_pid > /dev/null || return 0
+  [ "$(stat -c %s run/cameras.log 2>/dev/null || echo 0)" -gt 1000000 ] && : > run/cameras.log
+  setsid nohup nice -n 5 python3 "$CAMERAS" --run "$PWD/run" --config "$CONF" >> run/cameras.log 2>&1 < /dev/null &
+}
+cameras_keep() {   # runs beside the radio: starts cameras.py again if it died. Ends with the radio
+  local pid; { read -r pid < run/keeper.pid; } 2>/dev/null
+  if [ -n "$pid" ] && [ "$pid" != $$ ] && grep -qa 'cameras_keep' "/proc/$pid/cmdline" 2>/dev/null; then return 0; fi
+  echo $$ > run/keeper.pid
+  while sleep 5; running; do cameras_pid > /dev/null || { echo "$(date '+%F %T') starting cameras.py again" >> run/cameras.log; cameras_on; }; done
+}
+cameras_say() {
+  cameras_find || return 0
+  for _ in $(seq "${1:-0}"); do cameras_pid > /dev/null && break; sleep 1; done
+  if cameras_pid > /dev/null; then echo "Cameras are ON"
+  elif [ "${1:-0}" = 0 ]; then echo "Cameras are OFF"
+  else echo "The camera server did not start. The radio does not need it. Last lines of run/cameras.log:"; tail -n 3 run/cameras.log; fi
+}
+cameras_off() {
+  local pid; pid=$(cameras_pid) || return 0
+  kill "$pid"
+  for _ in $(seq 20); do cameras_pid > /dev/null || { echo "Cameras are OFF"; return 0; }; sleep 0.5; done
+  echo "The camera server did not stop (pid $pid)"
+}
+
+on() {
+  if ! running; then
+    [ "$(stat -c %s run/log 2>/dev/null || echo 0)" -gt 1000000 ] && : > run/log
+    setsid nohup nice -n 10 python3 radio_stream.py >> run/log 2>&1 < /dev/null &
+  fi
+  for _ in $(seq 30); do sleep 1; running && live && { echo "Radio is ON"; echo "$LINK"; return 0; }; done
+  echo "Radio was started but is not playing yet. Last log lines:"; tail -n 5 run/log; return 1
+}
+
+off() {
+  if running; then
+    pid=$(cat run/pid 2>/dev/null)
+    if grep -qa radio_stream.py "/proc/$pid/cmdline" 2>/dev/null; then kill "$pid"; fi
+    for _ in $(seq 20); do running || break; sleep 0.5; done
+    running && { echo "Radio did not stop (pid $pid)"; return 1; }
+  fi
+  echo "Radio is OFF"
+}
+
+# A flag file in run/ switches something off while the radio keeps playing.
+flag() {   # name, on|off|toggle, what it is
+  case "$2" in
+    on) rm -f "run/$1" ;;
+    off) touch "run/$1" ;;
+    toggle) if [ -e "run/$1" ]; then flag "$1" on "$3"; else flag "$1" off "$3"; fi; return ;;
+    *) echo "say on, off or toggle"; return 2 ;;
+  esac
+  echo "$3: ${2^^}"
+}
+
+comments() {
+  case "$1" in
+    a|vrg) flag "${1}_off" "$2" "Posts from /$1/" ;;
+    *) flag comments_off "$1" "Scrolling comments" ;;
+  esac
+}
+
+live_view() {   # obs | cam/N | off, then a caption; or wall and 2 to 4 cameras
+  case "$1" in
+    wall)
+      python3 -c '
+import json, re, sys, time
+wall = [dict(zip(("feed", "caption"), (a + "=").split("=", 1))) for a in sys.argv[1:]]
+feeds = [w["feed"] for w in wall]
+if not 2 <= len(wall) <= 4 or len(set(feeds)) < len(feeds) or not all(re.fullmatch("obs|cam/([1-9]|1[0-9]|20)", f) for f in feeds): sys.exit(1)
+for w in wall: w["caption"] = w["caption"].rstrip("=")[:40] or "Live"
+print(json.dumps({**wall[0], "since": int(time.time()), "wall": wall}))' \
+        "${@:2}" > run/live.json.tmp || { rm -f run/live.json.tmp; echo "usage: radio live wall cam/N[=caption] cam/N[=caption] ... (2 to 4 different ones)"; return 2; } ;;
+    off) printf '{}' > run/live.json.tmp ;;
+    obs|cam/[1-9]|cam/1[0-9]|cam/20)
+      python3 -c 'import json,sys,time; print(json.dumps({"feed":sys.argv[1],"caption":sys.argv[2][:40],"since":int(time.time())}))' \
+        "$1" "${2:-Live}" > run/live.json.tmp || return 1 ;;
+    *) echo "usage: radio live obs|cam/N [caption], radio live wall cam/N cam/N ..., radio live off"; return 2 ;;
+  esac
+  mv run/live.json.tmp run/live.json
+  if [ "$1" = off ]; then echo "Live view: closing"
+  elif [ "$1" = wall ]; then echo "Live view: a wall of $(($# - 1)) opens as soon as pictures arrive"
+  else echo "Live view: $1 opens as soon as its picture arrives"; fi
+  if cameras_pid > /dev/null; then echo "The director page is running and does not know about this. Better use the page."; fi
+}
+
+switch() {   # the answer and the exit code are the radio's; the cameras only add a line
+  local code=0
+  if [ "$1" = on ]; then cameras_on; on || code=$?; cameras_say 3
+    if cameras_find; then setsid nohup nice -n 5 bash "$PWD/radio" cameras_keep > /dev/null 2>&1 < /dev/null & fi
+  else off || code=$?; cameras_off; fi
+  return $code
+}
+
+case "$1" in
+  comments) comments "$2" "$3" ;;
+  sounds) flag sounds_off "$2" "Midnight sounds" ;;
+  live) live_view "${@:2}" ;;
+  cameras_keep) cameras_keep ;;     # not for people: started by "on"
+  on) switch on ;;
+  off) switch off ;;
+  toggle) if running; then switch off; else switch on; fi ;;
+  status) if ! running; then echo "Radio is OFF"; elif live; then echo "Radio is ON"; echo "$LINK"; else echo "Radio is ON but not playing yet"; fi; cameras_say ;;
+  *) echo "usage: radio on|off|toggle|status
+       radio comments [a|vrg] on|off|toggle
+       radio sounds on|off|toggle
+       radio live obs|cam/N [caption] | wall cam/N cam/N ... | off"; exit 2 ;;
+esac
