@@ -25,7 +25,7 @@ pub fn start(s: &Arc<Shared>) -> Vec<JoinHandle<()>> {
             }
         }).expect("thread")
     };
-    vec![go("watch", watch), go("picture", picture::run), go("sound", sound::run), go("send", send), go("net", net::run), go("upload", net::uploads), go("osc", oscio::run), go("ai", ai::run), go("eye", eye::run), go("tray", tray::run)]
+    vec![go("watch", watch), go("picture", picture::run), go("sound", sound::run), go("send", send), go("net", net::run), go("upload", net::uploads), go("osc", oscio::run), go("ai", ai::run), go("app", crate::link::run), go("eye", eye::run), go("tray", tray::run)]
 }
 
 fn watch(s: Arc<Shared>) {

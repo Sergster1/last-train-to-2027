@@ -30,6 +30,16 @@ If VRChat closes, sending stops by itself.
 GOOD TO KNOW
 It writes only to %APPDATA%\PlatformCamera (settings, your encrypted key, log.txt without secrets). No autostart, no
 updates, no statistics, no admin rights. To remove everything: press Leave, then delete this folder and that one.
-Advanced (you do not need it): a vision AI can pick the shots, with your own API key, a model on your PC, or, if the
-host offers it, through the host. A small still picture then goes there every few seconds. Logging in with a Claude or
-ChatGPT subscription is not possible, because those are not meant for other programs.
+
+AI (YOU DO NOT NEED IT)
+A vision AI can pick the shots. It is off at every start, sees a small still picture now and then, and can do nothing
+else. The preview always says who is looking now. See "Advanced":
+- My own AI, key: your own API key, with a spending limit; or a model on your PC, then no picture leaves it.
+- My own AI, my AI app: Claude Code, Codex or another app that speaks MCP, with the plan you already have. The program
+  shows the line that connects it (once) and the sentence to tell it. You start and stop it in that app; this program
+  never starts it, logs in or sets it up. The pictures go to that app's company, the app may keep them on your PC, and
+  every look uses up your plan's limits. Check your plan's rules, above all before you let it film for hours. A small
+  model and a fresh conversation every hour make it last longer.
+- From the host: if the host offers it. The pictures go through the host's server to Anthropic, and the host pays.
+If the host's AI runs out, the normal camera goes on, or a stand-in that you chose and agreed to before.
+To disconnect your app: claude mcp remove platform-camera, or codex mcp remove platform-camera.

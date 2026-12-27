@@ -23,7 +23,8 @@ It draws 1280x720 at 30 frames per second on the processor of a small server; no
 | `docs/` | how cameras join, and the design with all sizes and timings | |
 
 ## Show your instance
-You need the program from `platform-camera/` (build it yourself or use a zip of somebody you trust) and the address of a screen that takes cameras.
+You need the program (download it under [Releases](https://github.com/Sergster1/last-train-to-2027/releases), or build it from `platform-camera/`) and the address
+of a screen that takes cameras.
 1. Start the program, type a name, press "Ask to join". It shows a code such as `NEON-OWL-42`.
 2. Give the code to the owner, for example in the thread. The code is not a password.
 3. Once the owner accepts, press send. You are on the screen only when the owner puts you there, and the program tells you when you are.

@@ -71,7 +71,12 @@ pub struct App {
     /// Which of the three choices is shown.
     ai_tab: Who,
     ai_agreed: bool,
-    ai_text: [String; 7],
+    /// Who should take over from the host's AI, and whether the notice for that was accepted.
+    ai_backup: Who,
+    ai_backup_agreed: bool,
+    ai_text: [String; 8],
+    /// Which of the AI card's copy buttons was pressed last.
+    ai_copied: (usize, i64),
     told: bool,
     copied: i64,
     open_row: Option<usize>,
@@ -103,10 +108,10 @@ impl App {
         let _ = s.ctx.set(cc.egui_ctx.clone());
         let threads = engine::start(&s);
         let ai = &set.ai;
-        let ai_text = [ai.base.clone(), ai.model.clone(), ai.key.clone(), num(ai.every), num(ai.price_in), num(ai.price_out), num(ai.cap)];
+        let ai_text = [ai.base.clone(), ai.model.clone(), ai.key.clone(), num(ai.every), num(ai.price_in), num(ai.price_out), num(ai.cap), num(ai.app_every)];
         let mut a = App {
             operator: if t.instance.is_some() && set.operator.is_empty() { "Mina".into() } else { set.operator }, instance: t.instance.unwrap_or(set.instance), server: set.server, s, threads,
-            asking: None, leaving: 0, ai_open: false, ai_tab: Who::Nobody, ai_agreed: false, ai_text, told: false, copied: 0, open_row: None, tex: None, tex_t: 0, born: now(), shot: false, auto_set: false, auto_ai: false, did: 0, title: Tally::Off,
+            asking: None, leaving: 0, ai_open: false, ai_tab: Who::Nobody, ai_agreed: false, ai_backup: Who::Nobody, ai_backup_agreed: false, ai_text, ai_copied: (0, 0), told: false, copied: 0, open_row: None, tex: None, tex_t: 0, born: now(), shot: false, auto_set: false, auto_ai: false, did: 0, title: Tally::Off,
         };
         a.keep();
         a
@@ -124,7 +129,8 @@ impl App {
     }
 
     fn tests(&mut self, ctx: &egui::Context) {
-        let t = &self.s.args.test;
+        let shared = self.s.clone();
+        let t = &shared.args.test;
         let age = (now() - self.born) as f32 / SECOND as f32;
         if t.autostart && !self.s.wants() && self.s.st().notice.is_empty() && engine::ready(&self.s) && self.s.latest(1).is_some() {
             if self.s.consent.load(Ordering::Relaxed) { self.s.start(); } else { self.asking = Some(Ask::Send); }
@@ -137,8 +143,7 @@ impl App {
                 self.auto_set = true;
             }
         }
-        let t = &self.s.args.test;
-        match t.card.as_deref() { Some("consent") => { self.asking = Some(Ask::Send); } Some("trust") => { self.asking = Some(Ask::Join); } Some("ai") => { self.ai_open = true; } _ => {} }
+        match t.card.as_deref() { Some("consent") => { self.asking = Some(Ask::Send); } Some("trust") => { self.asking = Some(Ask::Join); } Some("ai") if !self.ai_open => { self.open_ai(); } _ => {} }
         if let Some(b) = &t.ai { // a fake AI service on this PC
             if b.starts_with("http://127.0.0.1:") && self.s.wants() && !self.auto_ai {
                 self.auto_ai = true;
@@ -163,6 +168,13 @@ impl App {
             match what.as_str() {
                 "mark" => self.s.wish().mark = true,
                 "hostai" => self.s.wish().ai = Who::Host,
+                "appai" => self.s.wish().ai = Who::App,
+                "noai" => self.s.wish().ai = Who::Nobody,
+                "thenkey" => { self.ai_backup = Who::Own; self.ai_backup_agreed = true; self.s.wish().backup = Who::Own; }
+                "thenapp" => { self.ai_backup = Who::App; self.ai_backup_agreed = true; self.s.wish().backup = Who::App; }
+                "thennobody" => { self.ai_backup = Who::Nobody; self.ai_backup_agreed = false; self.s.wish().backup = Who::Nobody; }
+                "aicard" => self.open_ai(),
+                "tabapp" => self.ai_tab = Who::App,
                 "tabown" => self.ai_tab = Who::Own,
                 "tabhost" => self.ai_tab = Who::Host,
                 "stop" => self.s.wish().halt += 1,
@@ -352,6 +364,18 @@ impl App {
 
     fn preview(&mut self, ui: &mut Ui, st: &State, vr: bool, lamp: Tally) {
         let b = r(20.0, 130.0, 600.0, 337.5);
+        self.picture(ui, st, vr, lamp, b);
+        // Always there while an AI is switched on: who gets the pictures now.
+        if let Some((on, words)) = crate::ai::sign(&self.s) {
+            let p = ui.painter();
+            let g = p.layout_no_wrap(words, bold(13.0), if on { NAVY } else { CREAM });
+            let q = Rect::from_min_size(b.min + vec2(8.0, 7.0), g.size() + vec2(16.0, 6.0));
+            p.rect(q, 4.0, if on { MINT } else { NAVY }, Stroke::new(1.0, if on { MINT } else { LINE }), StrokeKind::Inside);
+            p.galley(q.min + vec2(8.0, 3.0), g, NAVY);
+        }
+    }
+
+    fn picture(&mut self, ui: &mut Ui, st: &State, vr: bool, lamp: Tally, b: Rect) {
         let fresh = self.s.latest(3);
         if let Some(f) = &fresh {
             if f.t - self.tex_t >= SECOND / 16 {
@@ -511,9 +535,10 @@ impl App {
         if button(ui, r(b.min.x + 310.0, b.min.y + 34.0, 96.0, 38.0), "STOP NOW", 16.0, if st.cam_active { MELON } else { NAVY }, if st.cam_active { NAVY } else { CREAM }, open && st.cam_active).clicked() { self.s.wish().halt += 1; }
         if button(ui, r(b.min.x + 434.0, b.min.y + 34.0, 152.0, 38.0), "TAKE PHOTO", 16.0, NAVY, CREAM, open && wants).clicked() { self.s.take_photo(false); }
         let ai = self.s.wish().ai != Who::Nobody;
+        let short = if !st.ai.lack.is_empty() { "AI: waiting" } else { match st.ai.turn { Who::Host => "AI: host", Who::Own => "AI: yours", Who::App => "AI: your app", Who::Nobody => "AI: on" } };
         let ended = !ai && !st.ai.note.is_empty() && now() - st.ai.ended < 60 * SECOND;
-        if button(ui, r(b.min.x + 294.0, b.min.y + 7.0, 110.0, 22.0), if ai { "AI: on" } else if ended { "AI: ended" } else { "Advanced..." }, 12.5, if ai { MINT } else if ended { MELON } else { PANEL }, if ai || ended { NAVY } else { DIM }, open).clicked() { self.ai_open = true; }
-        let ai_words = if (ai || ended) && !st.ai.note.is_empty() { st.ai.note.clone() } else if ai && !st.ai.last.is_empty() { format!("AI: {}", st.ai.last) } else { String::new() };
+        if button(ui, r(b.min.x + 294.0, b.min.y + 7.0, 110.0, 22.0), if ai { short } else if ended { "AI: ended" } else { "Advanced..." }, 12.5, if ai && st.ai.lack.is_empty() { MINT } else if ai || ended { MELON } else { PANEL }, if ai || ended { NAVY } else { DIM }, open).clicked() { self.open_ai(); }
+        let ai_words = if ai && !st.ai.lack.is_empty() { st.ai.lack.clone() } else if (ai || ended) && !st.ai.note.is_empty() { st.ai.note.clone() } else if ai && !st.ai.last.is_empty() { format!("AI: {}", st.ai.last) } else { String::new() };
         let note = if !st.cam_note.is_empty() { st.cam_note.as_str() }
             else if chosen != Style::Off && !st.osc_on { "Needs OSC: in VRChat, Action Menu > Options > OSC > Enabled." }
             else if style != Style::Off && !ai_words.is_empty() { ai_words.as_str() }
@@ -726,7 +751,38 @@ impl App {
 
 fn num(v: f64) -> String { format!("{v}") }
 
+/// What to say to the AI app.
+const FILM: &str = "Film the party: keep calling film until I stop you.";
+
+/// The lines that make this program known to the person's AI app. They run them; we never do.
+fn commands(exe: &str) -> [String; 2] {
+    [format!("claude mcp add --scope user platform-camera \"{exe}\" mcp"), format!("codex mcp add platform-camera \"{exe}\" mcp")]
+}
+
+fn ago(t: i64) -> String { let s = (t / SECOND).max(0); if s < 90 { format!("{s} s ago") } else { format!("{} min ago", s / 60) } }
+
+/// A box to tick on the light card.
+fn tick(ui: &mut Ui, at: Pos2, width: f32, id: &str, label: &str, on: &mut bool) -> bool {
+    let c = r(at.x, at.y, width, 30.0);
+    let resp = ui.interact(c, Id::unique(id), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, label));
+    if resp.clicked() { *on = !*on; }
+    let p = ui.painter();
+    let k = r(at.x, at.y + 2.0, 26.0, 26.0);
+    p.rect(k, 4.0, if *on { NAVY } else { Color32::WHITE }, Stroke::new(2.5, NAVY), StrokeKind::Inside);
+    if *on { p.line(vec![k.min + vec2(6.0, 13.0), k.min + vec2(11.0, 19.0), k.min + vec2(20.0, 7.0)], Stroke::new(3.5, MINT)); }
+    p.text(at + vec2(38.0, 15.0), Align2::LEFT_CENTER, label, bold(16.0), NAVY);
+    resp.clicked()
+}
+
 impl App {
+    fn open_ai(&mut self) {
+        let who = self.s.wish().ai;
+        if who != Who::Nobody { self.ai_tab = who; }
+        self.ai_agreed = false;
+        self.ai_open = true;
+    }
+
     /// Settings, notice and switch of the AI helper. Everything works without ever opening this.
     fn ai_card(&mut self, ui: &mut Ui, room: Rect, st: &State) {
         ui.painter().rect_filled(room, 0.0, Color32::from_rgba_unmultiplied(6, 8, 20, 225));
@@ -739,18 +795,17 @@ impl App {
         let (x, w) = (b.min.x + 28.0, b.width() - 56.0);
         let mut y = b.min.y + 78.0;
         y += wrap(ui, pos2(x, y), w, "The auto camera works without AI. If you like, an AI model looks at a small still picture now and then and picks the next shot. It can do nothing else.", light(15.0), NAVY) + 10.0;
+        // What is switched on. The tabs only show; just "No AI" acts at once, because it takes something away.
         let who = self.s.wish().ai;
-        let on = who != Who::Nobody;
-        if on { self.ai_tab = who; }
-        if self.ai_tab == Who::Host && !st.host_ai { self.ai_tab = Who::Nobody; }
-        for (i, (l, v)) in [("No AI", Who::Nobody), ("My own key", Who::Own), ("From the host", Who::Host)].into_iter().enumerate() {
-            if v == Who::Host && !st.host_ai { continue; }
-            let sel = self.ai_tab == v;
+        let offered = st.host_ai || who == Who::Host;
+        if self.ai_tab == Who::Host && !offered { self.ai_tab = Who::Nobody; }
+        for (i, (l, v)) in [("No AI", Who::Nobody), ("My own AI", Who::Own), ("From the host", Who::Host)].into_iter().enumerate() {
+            if v == Who::Host && !offered { continue; }
+            let sel = self.ai_tab == v || (v == Who::Own && self.ai_tab == Who::App);
             if button(ui, r(x + i as f32 * 226.0, y, 212.0, 36.0), l, 17.0, if sel { NAVY } else { CREAM }, if sel { MINT } else { NAVY }, true).clicked() && !sel {
                 self.ai_tab = v;
                 self.ai_agreed = false;
-                self.s.wish().ai = Who::Nobody; // the other choice has its own notice first
-                self.s.st().ai.note.clear();
+                if v == Who::Nobody && who != Who::Nobody { self.ai_off(); }
             }
         }
         y += 48.0;
@@ -758,94 +813,192 @@ impl App {
         let close = |ui: &mut Ui| button(ui, r(x, bottom, 130.0, 44.0), "Close", 17.0, CREAM, NAVY, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
         if self.ai_tab == Who::Nobody {
             y += wrap(ui, pos2(x, y + 6.0), w, "This is the normal way. The program films from fixed places around the crowd, changes them every 10 to 16 seconds, and looks at the picture by itself: when a wall is in the way or it is too dark, it goes elsewhere. No picture leaves this PC for that.", light(17.0), NAVY) + 26.0;
-            y += wrap(ui, pos2(x, y), w, if st.host_ai { "The host offers you their AI: see \"From the host\"." } else { "With your own API key, or a model that runs on your PC, you can add an AI: see \"My own key\"." }, light(15.0), NAVY) + 14.0;
+            y += wrap(ui, pos2(x, y), w, if st.host_ai { "The host offers you their AI: see \"From the host\"." } else { "With your own API key, a model that runs on your PC, or your own AI app (Claude Code, Codex) you can add an AI: see \"My own AI\"." }, light(15.0), NAVY) + 14.0;
             if !st.ai.note.is_empty() { wrap(ui, pos2(x, y), w, &st.ai.note, bold(15.0), RUST); }
             if close(ui) { self.ai_open = false; }
             return;
         }
+        let on = who == self.ai_tab;
+        if self.ai_tab != Who::Host {
+            for (i, (l, v)) in [("Claude (key)", Some(Provider::Anthropic)), ("Other key, or on this PC", Some(Provider::Compatible)), ("My AI app (uses your own plan)", None)].into_iter().enumerate() {
+                let have = self.s.settings().ai.provider;
+                let sel = match v { Some(v) => self.ai_tab == Who::Own && have == v, None => self.ai_tab == Who::App };
+                // While the key's AI is on, its settings stay as they were agreed to.
+                let locked = who == Who::Own && v.is_some_and(|v| v != have);
+                if button(ui, r(x + [0.0, 142.0, 358.0][i], y, [132.0, 206.0, 306.0][i], 30.0), l, 14.5, if sel { NAVY } else { CREAM }, if sel { MINT } else { NAVY }, !locked).clicked() && !sel {
+                    self.ai_agreed = false;
+                    let Some(v) = v else { self.ai_tab = Who::App; continue };
+                    self.ai_tab = Who::Own;
+                    if v != have {
+                        // A key belongs to one company: never carry it over to another.
+                        let t = &mut self.ai_text;
+                        let (base, model, tin, tout) = if v == Provider::Anthropic { ("", HAIKU, "0.1", "0.5") } else { (LOCAL, "", "0", "0") };
+                        (t[0], t[1], t[2], t[4], t[5]) = (base.into(), model.into(), String::new(), tin.into(), tout.into());
+                        self.withdraw_key();
+                        self.s.settings().ai.change_company(v, base, model);
+                    }
+                }
+            }
+            y += 40.0;
+        }
+        let (words, why) = match self.ai_tab {
+            Who::Host => self.host_tab(ui, st, pos2(x, y), w),
+            Who::App => self.app_tab(ui, st, pos2(x, y), w, on),
+            _ => self.key_tab(ui, st, pos2(x, y), w, on),
+        };
+        // The notice, the tick and the switch sit in the same place for all three kinds.
         let host = self.ai_tab == Who::Host;
-        let mut a = self.s.settings().ai.clone();
-        let before = a.clone();
-        if !host {
-        for (i, (l, v)) in [("Claude (Anthropic)", Provider::Anthropic), ("Other, or on this PC", Provider::Compatible)].into_iter().enumerate() {
-            let sel = a.provider == v;
-            if button(ui, r(x + i as f32 * 184.0, y, 176.0, 30.0), l, 14.5, if sel { NAVY } else { CREAM }, if sel { MINT } else { NAVY }, !on || sel).clicked() && !sel {
-                a.provider = v;
-                // A key belongs to one company: never carry it over to another.
-                self.ai_text = if v == Provider::Anthropic { ["".into(), HAIKU.into(), "".into(), num(a.every), "0.1".into(), "0.5".into(), num(a.cap)] } else { [LOCAL.into(), "".into(), "".into(), num(a.every), "0".into(), "0".into(), num(a.cap)] };
-                self.ai_agreed = false;
-            }
-        }
-        y += 40.0;
-        }
-        let label = Color32::from_rgb(0x5A, 0x50, 0x4C);
-        let mut field = |ui: &mut Ui, i: usize, at: Rect, name: &str, hint: &str| {
-            ui.painter().text(at.min, Align2::LEFT_TOP, name, bold(12.0), label);
-            let q = Rect::from_min_max(at.min + vec2(0.0, 16.0), at.max);
-            ui.painter().rect(q, 5.0, Color32::WHITE, Stroke::new(1.5, NAVY), StrokeKind::Inside);
-            if self.ai_text[i].is_empty() { ui.painter().text(q.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, hint, light(15.0), Color32::from_rgb(0x80, 0x76, 0x70)); }
-            let e = TextEdit::singleline(&mut self.ai_text[i]).password(i == 2).frame(egui::Frame::NONE).font(light(15.0)).text_color(NAVY).char_limit(300).align(Align2::LEFT_CENTER);
-            ui.add_enabled_ui(!on, |ui| ui.put(q.shrink2(vec2(9.0, 2.0)), e));
-        };
-        if host {
-        } else if a.provider == Provider::Compatible {
-            field(ui, 0, r(x, y, 326.0, 46.0), "ADDRESS (OpenAI-compatible)", "https://.../v1");
-            field(ui, 1, r(x + 338.0, y, 160.0, 46.0), "MODEL", "a model that sees");
-            field(ui, 2, r(x + 510.0, y, 154.0, 46.0), "KEY (if it needs one)", "");
-        } else {
-            field(ui, 1, r(x, y, 200.0, 46.0), "MODEL", HAIKU);
-            field(ui, 2, r(x + 212.0, y, 452.0, 46.0), "YOUR API KEY (stays on this PC, encrypted)", "paste it here");
-        }
-        if !host {
-        y += 54.0;
-        for (i, (n, wd)) in [("EVERY ... SECONDS (5-60)", 158.0), ("$ PER MILLION IN", 158.0), ("$ PER MILLION OUT", 158.0), ("STOP AT ... $", 154.0)].into_iter().enumerate() { field(ui, 3 + i, r(x + i as f32 * 170.0, y, wd, 46.0), n, ""); }
-        y += 54.0;
-        }
-        let n = |s: &String, old: f64| s.trim().replace(',', ".").parse::<f64>().unwrap_or(old);
-        let t = &self.ai_text;
-        if !on && !host {
-            a = AiSettings { provider: a.provider, base: t[0].trim().into(), model: t[1].trim().into(), key: t[2].trim().into(), every: n(&t[3], a.every), price_in: n(&t[4], a.price_in), price_out: n(&t[5], a.price_out), cap: n(&t[6], a.cap), key_protected: String::new() };
-            a.tidy();
-            let same = AiSettings { key_protected: String::new(), ..before } == a;
-            if !same {
-                self.s.settings().ai = a.clone();
-                self.s.save();
-            }
-        }
-        p.text(pos2(x, y), Align2::LEFT_TOP, if host { format!("This session: {} pictures looked at. You need no key and pay nothing.", st.ai.requests) } else { format!("This session: {} requests, {} tokens in, {} out, about ${:.4}", st.ai.requests, st.ai.tin, st.ai.tout, st.ai.cost) }, light(14.0), NAVY);
-        y += 26.0;
-        let box_ = r(x, y, w, 82.0);
+        let top = if host { y + 26.0 } else { bottom - 128.0 };
+        let box_ = r(x, top, w, 86.0);
         p.rect_filled(box_, 5.0, NAVY);
-        let words = if host {
-            "A small still picture of your instance, with the people in it, goes to the host's server and from there to Anthropic every few seconds, while you send and the auto camera moves. Sound is not sent. The host can end this at any time; the camera then goes on without AI.".to_string()
-        } else {
-            format!("Still pictures of your instance, with the people in it, go to {}, every {:.0} seconds while you send and the auto camera moves. Sound is not sent. What happens to the pictures there is up to them.", a.place(), a.every)
-        };
-        wrap(ui, box_.min + vec2(14.0, 10.0), w - 28.0, &words, light(15.0), CREAM);
-        y += 92.0;
-        let c = r(x, y, w, 30.0);
-        let resp = ui.interact(c, Id::unique("ai-agree"), Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, self.ai_agreed, "I agree, and I have told the people in my instance"));
-        if resp.clicked() { self.ai_agreed = !self.ai_agreed; }
-        let k = r(x, y + 2.0, 26.0, 26.0);
-        p.rect(k, 4.0, if self.ai_agreed { NAVY } else { Color32::WHITE }, Stroke::new(2.5, NAVY), StrokeKind::Inside);
-        if self.ai_agreed { p.line(vec![k.min + vec2(6.0, 13.0), k.min + vec2(11.0, 19.0), k.min + vec2(20.0, 7.0)], Stroke::new(3.5, MINT)); }
-        p.text(pos2(x + 38.0, y + 15.0), Align2::LEFT_CENTER, "I agree, and I have told the people in my instance", bold(16.0), NAVY);
-        let y = bottom;
+        wrap(ui, box_.min + vec2(14.0, 6.0), w - 28.0, &words, light(14.5), CREAM);
+        if !on { tick(ui, pos2(x, top + 91.0), w, "ai-agree", "I agree, and I have told the people in my instance", &mut self.ai_agreed); }
+        else { p.text(pos2(x, top + 106.0), Align2::LEFT_CENTER, "Switched on. You agreed to this.", bold(16.0), NAVY); }
+        if host { self.backup(ui, st, pos2(x, top + 132.0), w); }
         if close(ui) { self.ai_open = false; }
-        let go = r(b.max.x - 28.0 - 330.0, y, 330.0, 44.0);
+        let go = r(b.max.x - 28.0 - 330.0, bottom, 330.0, 44.0);
         if on {
-            if button(ui, go, "SWITCH OFF", 19.0, MELON, NAVY, true).clicked() { self.s.wish().ai = Who::Nobody; }
+            if button(ui, go, "SWITCH OFF", 19.0, MELON, NAVY, true).clicked() { self.ai_off(); }
         } else {
-            let why = a.missing().filter(|_| !host).or((!self.ai_agreed).then_some("Tick the box first"));
+            let why = why.or((!self.ai_agreed).then_some("Tick the box first"));
             if button(ui, go, why.unwrap_or("SWITCH ON"), 19.0, MINT, NAVY, why.is_none()).clicked() {
-                if host { logln!("ai notice confirmed, from the host"); } else { logln!("ai notice confirmed, {} {}", a.place(), a.model); }
+                logln!("ai notice confirmed: {:?}", self.ai_tab);
                 self.s.wish().ai = self.ai_tab;
                 self.s.st().ai.note.clear();
                 self.ai_open = false;
             }
         }
-        if !st.ai.note.is_empty() { fit(ui, pos2(x + 142.0, y + 22.0), Align2::LEFT_CENTER, 180.0, &st.ai.note, 13.0, false, Color32::from_rgb(0x9A, 0x35, 0x18)); }
+        let note = if on && !st.ai.lack.is_empty() { &st.ai.lack } else { &st.ai.note };
+        if !note.is_empty() { wrap(ui, pos2(x + 142.0, bottom + 4.0), 182.0, note, light(11.5), RUST); }
+    }
+
+    fn ai_off(&mut self) {
+        { let mut w = self.s.wish(); w.ai = Who::Nobody; w.backup = Who::Nobody; }
+        self.ai_backup = Who::Nobody;
+        self.ai_backup_agreed = false;
+        self.s.st().ai.note.clear();
+    }
+
+    /// A white field with its name above. `i`: which of `ai_text`.
+    fn field(&mut self, ui: &mut Ui, i: usize, at: Rect, name: &str, hint: &str, on: bool) {
+        ui.painter().text(at.min, Align2::LEFT_TOP, name, bold(12.0), Color32::from_rgb(0x5A, 0x50, 0x4C));
+        let q = Rect::from_min_max(at.min + vec2(0.0, 16.0), at.max);
+        ui.painter().rect(q, 5.0, Color32::WHITE, Stroke::new(1.5, NAVY), StrokeKind::Inside);
+        if self.ai_text[i].is_empty() { ui.painter().text(q.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, hint, light(15.0), Color32::from_rgb(0x80, 0x76, 0x70)); }
+        let e = TextEdit::singleline(&mut self.ai_text[i]).password(i == 2).frame(egui::Frame::NONE).font(light(15.0)).text_color(NAVY).char_limit(300).align(Align2::LEFT_CENTER);
+        ui.add_enabled_ui(on, |ui| ui.put(q.shrink2(vec2(9.0, 2.0)), e));
+    }
+
+    /// Takes over what was typed into the fields. A stand-in that would send the pictures to somebody else needs a new yes.
+    fn keep_ai(&mut self) {
+        let n = |s: &String, old: f64| s.trim().replace(',', ".").parse::<f64>().unwrap_or(old);
+        let old = self.s.settings().ai.clone();
+        let t = &self.ai_text;
+        let mut a = AiSettings { provider: old.provider, base: t[0].trim().into(), model: t[1].trim().into(), key: t[2].trim().into(), app_every: n(&t[7], old.app_every), every: n(&t[3], old.every), price_in: n(&t[4], old.price_in), price_out: n(&t[5], old.price_out), cap: n(&t[6], old.cap), key_protected: String::new() };
+        a.tidy();
+        if (AiSettings { key_protected: String::new(), ..old.clone() }) == a { return; }
+        if a.place() != old.place() { self.withdraw_key(); }
+        self.s.settings().ai = a;
+        self.s.save();
+    }
+
+    /// The pictures would go to somebody else than the person agreed to: before the change, the yes for the stand-in is gone.
+    fn withdraw_key(&mut self) {
+        if self.ai_backup != Who::Own { return; }
+        self.ai_backup_agreed = false;
+        self.s.wish().backup = Who::Nobody;
+    }
+
+    /// Own key, or a model on this PC. Returns the notice, and what is still missing.
+    fn key_tab(&mut self, ui: &mut Ui, st: &State, at: Pos2, _w: f32, on: bool) -> (String, Option<&'static str>) {
+        let (x, mut y) = (at.x, at.y);
+        if self.s.settings().ai.provider == Provider::Compatible {
+            self.field(ui, 0, r(x, y, 326.0, 46.0), "ADDRESS (OpenAI-compatible)", "https://.../v1", !on);
+            self.field(ui, 1, r(x + 338.0, y, 160.0, 46.0), "MODEL", "a model that sees", !on);
+            self.field(ui, 2, r(x + 510.0, y, 154.0, 46.0), "KEY (if it needs one)", "", !on);
+        } else {
+            self.field(ui, 1, r(x, y, 200.0, 46.0), "MODEL", HAIKU, !on);
+            self.field(ui, 2, r(x + 212.0, y, 452.0, 46.0), "YOUR API KEY (stays on this PC, encrypted)", "paste it here", !on);
+        }
+        y += 54.0;
+        for (i, (n, wd)) in [("EVERY ... SECONDS (5-60)", 158.0), ("$ PER MILLION IN", 158.0), ("$ PER MILLION OUT", 158.0), ("STOP AT ... $", 154.0)].into_iter().enumerate() { self.field(ui, 3 + i, r(x + i as f32 * 170.0, y, wd, 46.0), n, "", !on); }
+        y += 54.0;
+        if !on { self.keep_ai(); }
+        let a = self.s.settings().ai.clone();
+        ui.painter().text(pos2(x, y), Align2::LEFT_TOP, format!("This session: {} requests, {} tokens in, {} out, about ${:.4}", st.ai.requests, st.ai.tin, st.ai.tout, st.ai.cost), light(14.0), NAVY);
+        (format!("Still pictures of your instance, with the people in it, go to {}, every {:.0} seconds while you send and the auto camera moves. Sound is not sent. What happens to the pictures there is up to them. The costs are yours; it stops at your amount.", a.place(), a.every), a.missing())
+    }
+
+    /// The person's own AI app: how to connect it, and whether it is there.
+    fn app_tab(&mut self, ui: &mut Ui, st: &State, at: Pos2, w: f32, _on: bool) -> (String, Option<&'static str>) {
+        let (x, mut y) = (at.x, at.y);
+        let p = ui.painter().clone();
+        let exe = std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_default();
+        p.text(pos2(x, y), Align2::LEFT_TOP, "Once: copy the line for your app and run it in a terminal (Start menu: PowerShell).", light(14.0), NAVY);
+        y += 20.0;
+        let t = now();
+        let full = commands(&exe);
+        // The window may be on somebody's stream: the folder, often with a real name in it, is only in the copy.
+        for (i, (short, label)) in commands("...\\PlatformCamera.exe").iter().map(String::as_str).chain([FILM]).zip(["Copy for Claude Code", "Copy for Codex", "Copy sentence"]).enumerate() {
+            if i == 2 { p.text(pos2(x, y + 2.0), Align2::LEFT_TOP, "Then start your app yourself and tell it this. When it asks whether it may use \"film\", allow it.", light(14.0), NAVY); y += 22.0; }
+            let q = r(x, y, w - 170.0, 26.0);
+            p.rect(q, 4.0, Color32::WHITE, Stroke::new(1.0, NAVY), StrokeKind::Inside);
+            fit(ui, q.left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, q.width() - 16.0, short, 13.5, false, NAVY);
+            let done = self.ai_copied.0 == i && self.ai_copied.1 != 0 && t - self.ai_copied.1 < 3 * SECOND;
+            if button(ui, r(q.max.x + 8.0, y, 162.0, 26.0), if done { "Copied" } else { label }, 13.5, NAVY, MINT, true).clicked() {
+                ui.ctx().copy_text(full.get(i).cloned().unwrap_or(FILM.into()));
+                self.ai_copied = (i, t);
+            }
+            y += 29.0;
+        }
+        let a = &st.ai.app;
+        let status = if a.connected == 0 { "Not connected.".to_string() }
+            else { format!("{} {}.{}", a.name, if a.filming { "films" } else { "is connected, not filming" }, if a.last != 0 { format!(" Picture {} was {}.", a.looks, ago(t - a.last)) } else { String::new() }) };
+        let dot = pos2(x + 7.0, y + 14.0);
+        if a.connected > 0 { p.circle_filled(dot, 6.0, Color32::from_rgb(0x1E, 0x8E, 0x6E)); } else { p.circle_stroke(dot, 5.0, Stroke::new(2.0, RUST)); }
+        fit(ui, pos2(x + 22.0, y + 14.0), Align2::LEFT_CENTER, w - 250.0, &status, 15.0, true, NAVY);
+        p.text(pos2(x + w - 62.0, y + 14.0), Align2::RIGHT_CENTER, "a picture every ... s (5-40)", light(13.0), NAVY);
+        self.field(ui, 7, r(x + w - 54.0, y - 14.0, 54.0, 42.0), "", "", true);
+        self.keep_ai();
+        let every = self.s.settings().ai.app_every;
+        (format!("Still pictures of your instance, with the people in it, go to the company of your AI app, about every {every:.0} seconds while you send and the auto camera moves. Sound is not sent. The app may also keep them on this PC. Every picture uses up your own plan's limits: check your plan's rules, also on filming for hours. You start and stop it in that app; here you only allow it."), None)
+    }
+
+    /// The host's AI.
+    fn host_tab(&mut self, ui: &mut Ui, st: &State, at: Pos2, _w: f32) -> (String, Option<&'static str>) {
+        ui.painter().text(at, Align2::LEFT_TOP, format!("This session: {} pictures looked at by all AIs. For the host's you need no key and pay nothing.", st.ai.requests), light(14.0), NAVY);
+        ("A small still picture of your instance, with the people in it, goes to the host's server and from there to Anthropic every few seconds, while you send and the auto camera moves. Sound is not sent. The host can end this at any time, or it is used up; the camera then goes on without AI, unless you choose a stand-in below.".into(), (!st.host_ai).then_some("Not offered right now"))
+    }
+
+    /// Who takes over when the host's AI is gone. A second yes, for somebody else who gets the pictures and somebody else who pays.
+    fn backup(&mut self, ui: &mut Ui, st: &State, at: Pos2, w: f32) {
+        let p = ui.painter().clone();
+        p.hline(at.x..=at.x + w, at.y, Stroke::new(1.0, NAVY));
+        let mut y = at.y + 8.0;
+        p.text(pos2(at.x, y + 15.0), Align2::LEFT_CENTER, "If it runs out, go on with:", bold(15.0), NAVY);
+        for (i, (l, v)) in [("nothing", Who::Nobody), ("my key or PC model", Who::Own), ("my AI app", Who::App)].into_iter().enumerate() {
+            let sel = self.ai_backup == v;
+            if button(ui, r(at.x + [206.0, 298.0, 466.0][i], y, [84.0, 160.0, 198.0][i], 30.0), l, 14.5, if sel { NAVY } else { CREAM }, if sel { MINT } else { NAVY }, true).clicked() && !sel {
+                self.ai_backup = v;
+                self.ai_backup_agreed = false;
+                self.s.wish().backup = Who::Nobody;
+            }
+        }
+        y += 38.0;
+        let a = self.s.settings().ai.clone();
+        let (words, lack) = match self.ai_backup {
+            Who::Own => (format!("Then the pictures go to {} instead, every {:.0} seconds, and you pay, up to ${:.2} in all. When the host's AI is back for a minute, it takes over again.", a.place(), a.every, a.cap), a.missing()),
+            Who::App => (format!("Then the pictures go to the company of your AI app instead, about every {:.0} seconds, and use up your own plan. The app must be running and told to film before that; it waits until it is needed, and waiting uses a little of your plan too.", a.app_every), (st.ai.app.connected == 0).then_some("Your app is not connected yet: see My own AI.")),
+            _ => { wrap(ui, pos2(at.x, y), w, "The normal auto camera goes on. No picture goes to anybody else.", light(14.5), NAVY); return; }
+        };
+        y += wrap(ui, pos2(at.x, y), w, &words, light(14.0), NAVY) + 6.0;
+        let mut yes = self.ai_backup_agreed;
+        if tick(ui, pos2(at.x, y), 330.0, "ai-agree-backup", "I agree to this too", &mut yes) {
+            self.ai_backup_agreed = yes;
+            self.s.wish().backup = if yes { self.ai_backup } else { Who::Nobody };
+            logln!("stand-in for the host's ai: {:?}", self.s.wish().backup);
+        }
+        if let Some(l) = lack { p.text(pos2(at.x + w, y + 15.0), Align2::RIGHT_CENTER, if self.ai_backup == Who::Own { format!("Still missing: {}", l.trim_end_matches('.')) } else { l.into() }, light(13.0), RUST); }
     }
 }
 
@@ -873,6 +1026,12 @@ mod tests {
         assert_eq!(tally(&st, true, s + 10 * SECOND).0, Tally::Off);
         st.sending = Sending::Retry { at: 0, why: String::new() };
         assert_eq!(tally(&st, true, s).0, Tally::Off);
+    }
+    #[test]
+    fn lines_for_the_ai_apps() {
+        let [a, b] = commands(r"C:\Some Folder\PlatformCamera.exe");
+        assert_eq!(a, r#"claude mcp add --scope user platform-camera "C:\Some Folder\PlatformCamera.exe" mcp"#);
+        assert_eq!(b, r#"codex mcp add platform-camera "C:\Some Folder\PlatformCamera.exe" mcp"#);
     }
     #[test]
     fn countdown() {

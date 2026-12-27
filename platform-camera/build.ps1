@@ -1,7 +1,7 @@
 # Builds ..\dist\PlatformCamera.zip. Works with Windows PowerShell 5.1 and PowerShell 7. See README.md.
-#   powershell -ExecutionPolicy Bypass -File build.ps1 -Ffmpeg FOLDER [-Server https://...] [-SkipTests]
+#   powershell -ExecutionPolicy Bypass -File build.ps1 -Ffmpeg FOLDER [-Server https://...] [-Out FOLDER] [-SkipTests]
 # FOLDER holds bin\ffmpeg.exe, LICENSE and README.txt of an FFmpeg build. -Server presets the address in server.txt.
-param([string]$Ffmpeg = 'C:\ffmpeg', [string]$Server = '', [switch]$SkipTests)
+param([string]$Ffmpeg = 'C:\ffmpeg', [string]$Server = '', [string]$Out = '', [switch]$SkipTests)
 $ErrorActionPreference = 'Stop'
 foreach ($f in 'bin\ffmpeg.exe', 'LICENSE', 'README.txt') { if (-not (Test-Path "$Ffmpeg\$f")) { throw "$Ffmpeg\$f is missing. Give the folder of an FFmpeg build with -Ffmpeg." } }
 $me = Get-Process -Id $PID; $me.PriorityClass = 'BelowNormal'
@@ -44,7 +44,7 @@ foreach ($t in $texts.Keys) { $null = $list.AppendLine("`n" + '=' * 80 + "`n" + 
 [IO.File]::WriteAllText("$stage\THIRD-PARTY.txt", ($list.ToString() -replace "`r", '' -replace "`n", "`r`n"))
 foreach ($n in 'README.txt', 'LICENSES.txt') { [IO.File]::WriteAllText("$stage\$n", ([IO.File]::ReadAllText("$stage\$n") -replace "`r", '' -replace "`n", "`r`n")) }
 
-$dist = Join-Path (Split-Path $PSScriptRoot) 'dist'; $null = New-Item -ItemType Directory -Force $dist
+$dist = if ($Out) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out) } else { Join-Path (Split-Path $PSScriptRoot) 'dist' }; $null = New-Item -ItemType Directory -Force $dist
 $zip = "$dist\PlatformCamera.zip"
 $known = (Select-String -Path package\LICENSES.txt -Pattern 'Build: (\S+)').Matches[0].Groups[1].Value
 $version = (& "$stage\ffmpeg.exe" -hide_banner -version | Select-Object -First 1)

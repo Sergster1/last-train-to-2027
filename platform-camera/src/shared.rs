@@ -103,6 +103,8 @@ pub struct Wishes {
     pub mark: bool,
     /// AI cameraman switched on (after its own notice).
     pub ai: crate::ai::Who,
+    /// Who takes over when the host's AI is gone. Has its own notice; nobody at every start.
+    pub backup: crate::ai::Who,
     /// Ask the server to be let in; withdraw or leave.
     pub join: bool,
     pub leave: bool,

@@ -21,6 +21,8 @@ pub struct Args {
     pub appdata: Option<PathBuf>,
     /// Let ffmpeg log in to the server itself (its command line then holds the key).
     pub direct_rtsp: bool,
+    /// Another name for the door of the person's AI app (for tests).
+    pub pipe: Option<String>,
     /// Test help, honoured only together with a server on this PC.
     pub test: TestArgs,
 }
@@ -36,6 +38,8 @@ pub struct TestArgs {
     pub auto: Option<String>,
     pub consent: bool,
     pub window: bool,
+    /// The window opens far outside the screen.
+    pub hide: bool,
     pub encoder: Option<String>,
     /// Address of a fake AI service.
     pub ai: Option<String>,
@@ -47,7 +51,7 @@ pub struct TestArgs {
 
 impl Default for Args {
     fn default() -> Self {
-        Args { vrchat_exe: VRCHAT.into(), osc_in: 9001, osc_out: 9000, sender: None, server: String::new(), ffmpeg: None, appdata: None, direct_rtsp: false, test: TestArgs::default() }
+        Args { vrchat_exe: VRCHAT.into(), osc_in: 9001, osc_out: 9000, sender: None, server: String::new(), ffmpeg: None, appdata: None, direct_rtsp: false, pipe: None, test: TestArgs::default() }
     }
 }
 
@@ -68,10 +72,12 @@ impl Args {
                 "--server" => a.server = v()?.trim_end_matches('/').to_string(),
                 "--ffmpeg" => a.ffmpeg = Some(v()?.into()),
                 "--appdata" => a.appdata = Some(v()?.into()),
+                "--pipe" => a.pipe = Some(v()?),
                 "--direct-rtsp" => a.direct_rtsp = true,
                 "--test-autostart" => t.autostart = true,
                 "--test-consent" => t.consent = true,
                 "--test-window" => t.window = true,
+                "--test-hide" => t.hide = true,
                 "--test-ticket" => t.ticket = Some(v()?),
                 "--test-instance" => t.instance = Some(v()?),
                 "--test-shot" => t.shot = Some(v()?.into()),
