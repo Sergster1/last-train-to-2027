@@ -131,7 +131,7 @@ fn once(s: &Shared, ffmpeg: &std::path::Path, enc: &str, slate: &Arc<Frame>) -> 
             mark = (t, n);
         }
         if up_at.is_none() {
-            if e.up() { up_at = Some(n); s.st().sending = Sending::On; logln!("the server takes our picture"); }
+            if e.up() { up_at = Some(n); s.st().sending = Sending::On; logln!("the server takes our picture after {:.1} s; {} left out", (now() - base) as f32 / SECOND as f32, e.left_out()); }
             else if n > 25 * crate::FPS { return Err("the server did not take the picture in time".into()); }
         }
         if n % (300 * crate::FPS) == 0 { logln!("sent {n} frames, {late} late"); }

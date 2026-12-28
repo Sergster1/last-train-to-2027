@@ -26,7 +26,7 @@ It draws 1280x720 at 30 frames per second on the processor of a small server; no
 You need Windows 10 or 11, VRChat on PC, the program (download it under [Releases](https://github.com/Sergster1/last-train-to-2027/releases), or build it from
 `platform-camera/`) and the address of a screen that takes cameras.
 
-**The program is a test version (1.0.0-beta.2).** It has passed its own tests, but it has not been used in real VRChat instances yet. Please try it before New Year's Eve,
+**The program is a test version (1.0.0-beta.3).** It has passed its own tests, and one person has used it in real VRChat so far. Please try it before New Year's Eve,
 not on it. If you have the first test version, please download the new one: the first does not stop in private instances, and a screen with the new camera server refuses it.
 
 1. Start the program, type a name, press "Ask to join". It shows a code such as `NEON-OWL-42`.
@@ -36,8 +36,9 @@ not on it. If you have the first test version, please download the new one: the 
 **Ask the people in your instance first.** They will be seen and, around midnight, heard.
 
 Good to know:
-- **Private instances stop the camera.** When you join an invite or invite+ instance, the program is made to stop by itself before a picture or sound from there is sent.
-  "Send anyway" is there for the case that everyone in it knows. Until this has been tried in real VRChat, please press STOP SENDING yourself before you go somewhere private.
+- **Private instances stop the camera.** When you join an invite or invite+ instance, the program stops by itself before a picture or sound from there is sent.
+  "Send anyway" is there for the case that everyone in it knows. Tried in real VRChat from a friends+ to an own invite instance.
+  Invite+ has not been tried there yet: look at the lamp, it must show OFF. In group and friends instances the camera goes on.
 - **It counts passengers.** The program reads VRChat's own log on your PC and sends how many people are in your instance while the radio plays there, also when you do not film.
   Only the number and a scrambled code of the instance are sent, never a name. COUNT under the preview switches it off.
 

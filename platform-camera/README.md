@@ -101,7 +101,8 @@ On a fresh Windows 10 or 11 PC (64 bit):
    in `..\dist\SHA256SUMS.txt`. Your own zip will have another sum than somebody else's; compare the behaviour and the source, not the sum.
 
 `cargo test` runs the tests. `tools/` holds a fake VRChat, a fake server and helpers (`tools/fakes.sh`, Git Bash, Python with numpy), so that everything
-can be tried without the real game or a real server.
+can be tried without the real game or a real server. `tools/private_test.py` checks that nothing leaves from a private instance, `tools/start_test.py` that a slow start is
+no fault while a stuck line is noticed at once. The fake game plays a quiet tone: set `FAKE_DEVICE` to a sound output that nobody hears.
 
 ## Protocol
 See [PROTOCOL.md](PROTOCOL.md). Any program that speaks it can take part.

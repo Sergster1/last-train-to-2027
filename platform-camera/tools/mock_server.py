@@ -1,7 +1,8 @@
 """Stand-in for the server, tests only: the HTTP API, and an RTSP door that demands a login before ffmpeg records.
    python -I mock_server.py HTTP_PORT RTSP_PORT OUTDIR [basic|digest]       needs ffmpeg on the PATH or in FFMPEG
    control: GET /ctl?tally=live&message=hi&photo=1&code=403   join=accept|refuse|remove|closed|busy   in=SECONDS to midnight   preview=0
-            ai=1 the host's AI is offered   look=403|429|503 its next answers   count=0 an older server that counts no passengers"""
+            ai=1 the host's AI is offered   look=403|429|503 its next answers   count=0 an older server that counts no passengers
+            slow=SECONDS the video door takes so long to say yes   stall=1 it takes nothing more"""
 import sys, os, json, time, threading, subprocess, socket, hashlib, base64
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
@@ -11,7 +12,7 @@ FF = os.environ.get("FFMPEG", "ffmpeg")
 KEYS = {3: "TESTKEYTESTKEYTESTKEY234"}      # number -> key; somebody who joined gets 7
 ASK = {}                                    # code -> {"sha", "state", "name", "message"}
 os.makedirs(OUT, exist_ok=True)
-S = dict(tally="ready", message="", photo=0, code=0, midnight="Eastern", at=time.time() + 754, rtsp=1, stall=0, preview=1, join="", ai=0, look=0, count=1)
+S = dict(tally="ready", message="", photo=0, code=0, midnight="Eastern", at=time.time() + 754, rtsp=1, stall=0, slow=0, preview=1, join="", ai=0, look=0, count=1)
 RADIO = lambda: {"passengers": {"key": "0123456789abcdef", "host": "radio.example.org"}} if S["count"] else {}
 log = open(os.path.join(OUT, "server.log"), "a", buffering=1)
 def say(*a): print(f"{time.time():.2f}", *a, file=log)
@@ -124,6 +125,7 @@ def door(c):
         f = os.path.join(OUT, f"rec{n}.mkv")
         ff = subprocess.Popen([FF, "-hide_banner", "-loglevel", "warning", "-y", "-rtsp_flags", "listen", "-i", f"rtsp://127.0.0.1:{port}/cam/{cam}", "-c", "copy", f], stdin=subprocess.DEVNULL, stderr=open(os.path.join(OUT, f"rec{n}.log"), "w"), creationflags=0x08000000)
         say("rtsp login ok, recording", f)
+        time.sleep(S["slow"])
         for _ in range(50):
             time.sleep(.1)
             try: s = socket.create_connection(("127.0.0.1", port), 1); break

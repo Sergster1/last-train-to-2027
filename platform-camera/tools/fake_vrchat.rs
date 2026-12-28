@@ -153,7 +153,17 @@ fn window() {
 fn tone(o: &Opt) -> Result<(), wasapi::WasapiError> {
     use wasapi::*;
     let _ = initialize_mta();
-    let dev = DeviceEnumerator::new()?.get_default_device(Direction::Render)?;
+    // FAKE_DEVICE: a part of the name of a sound output that nobody hears, such as "Steam Streaming Speakers". A recording of the program gets the tone all the same.
+    // A wrong name means no sound at all, never the loudspeakers.
+    let all = DeviceEnumerator::new()?;
+    let dev = match std::env::var("FAKE_DEVICE") {
+        Err(_) => all.get_default_device(Direction::Render)?,
+        Ok(part) => {
+            let c = all.get_device_collection(Direction::Render)?;
+            let Some(d) = (0..c.get_nbr_devices()?).filter_map(|i| c.get_device_at_index(i).ok()).find(|d| d.get_friendlyname().is_ok_and(|n| n.contains(&part))) else { eprintln!("no sound output {part}"); return Ok(()) };
+            d
+        }
+    };
     let mut c = dev.get_iaudioclient()?;
     let f = WaveFormat::new(32, 32, SampleType::Float, 48000, 2, None);
     c.initialize_client(&f, Direction::Render, StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: 400_000 }, None)?;

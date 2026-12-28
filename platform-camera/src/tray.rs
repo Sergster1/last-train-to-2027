@@ -82,8 +82,8 @@ pub fn run(s: Arc<Shared>) { unsafe {
             if !word.is_empty() {
                 logln!("told the person: {word}");
                 procs::restore(std::process::id());
-                if let Some(c) = s.ctx.get() { c.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)); c.request_repaint(); }
-                if !s.args.test.hide { // tests disturb nobody
+                if !s.args.test.hide { // tests disturb nobody: there it is only in the log
+                    if let Some(c) = s.ctx.get() { c.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)); c.request_repaint(); }
                     d.uFlags |= NIF_INFO;
                     d.dwInfoFlags = NIIF_WARNING;
                     put(&mut d.szInfoTitle, "Platform Camera");

@@ -8,8 +8,8 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HANDLE;
@@ -20,6 +20,50 @@ use windows::core::HSTRING;
 
 const NO_WINDOW: u32 = 0x0800_0000;
 const QUEUE: usize = 60; // 2 s
+/// So long after the server said yes, what piled up before that may still be on its way.
+const CATCH_UP: Duration = Duration::from_secs(2);
+
+/// Why a picture did not go into the queue.
+#[derive(Debug, PartialEq)]
+enum Stop { Stuck, Gone }
+
+/// The pictures and the sound that wait for ffmpeg, always in pairs, at most `QUEUE` of them.
+/// Until the server takes our picture ffmpeg reads nothing more, and that can take some seconds: then new pairs are left out, and nobody calls it a fault.
+/// Afterwards a full queue means that nothing has moved for 2 s: that is a stall.
+struct Queue { video: Sender<Arc<Frame>>, audio: Sender<Vec<u8>>, waiting: Arc<[AtomicUsize; 2]>, up: Option<Instant>, left_out: u32 }
+
+/// ffmpeg's end of one of the two.
+struct Tail<T> { from: Receiver<T>, waiting: Arc<[AtomicUsize; 2]>, i: usize }
+
+impl<T> Tail<T> {
+    fn next(&self) -> Option<T> {
+        let x = self.from.recv().ok()?;
+        self.waiting[self.i].fetch_sub(1, Ordering::Relaxed);
+        Some(x)
+    }
+}
+
+impl Queue {
+    fn new() -> (Queue, Tail<Arc<Frame>>, Tail<Vec<u8>>) {
+        let ((video, v), (audio, a)) = (channel(), channel());
+        let waiting: Arc<[AtomicUsize; 2]> = Default::default();
+        (Queue { video, audio, waiting: waiting.clone(), up: None, left_out: 0 }, Tail { from: v, waiting: waiting.clone(), i: 0 }, Tail { from: a, waiting, i: 1 })
+    }
+
+    /// `up`: the server takes our picture.
+    fn push(&mut self, f: Arc<Frame>, sound: Vec<u8>, up: bool, now: Instant) -> Result<(), Stop> {
+        if up && self.up.is_none() { self.up = Some(now); }
+        if self.waiting.iter().any(|w| w.load(Ordering::Relaxed) >= QUEUE) {
+            if self.up.is_some_and(|t| now - t >= CATCH_UP) { return Err(Stop::Stuck); }
+            // The picture goes with its sound, or the two would drift apart.
+            self.left_out += 1;
+            return Ok(());
+        }
+        for w in self.waiting.iter() { w.fetch_add(1, Ordering::Relaxed); }
+        self.video.send(f).map_err(|_| Stop::Gone)?;
+        self.audio.send(sound).map_err(|_| Stop::Gone)
+    }
+}
 
 /// Windows ends everything in this job when our handle to it goes away, however we die.
 pub struct Job(OwnedHandle);
@@ -89,8 +133,7 @@ pub fn probe(ffmpeg: &Path, only: Option<&str>) -> Result<&'static str, String> 
 pub struct Encoder {
     child: Child,
     _job: Job,
-    video: Option<SyncSender<Arc<Frame>>>,
-    audio: Option<SyncSender<Vec<u8>>>,
+    queue: Option<Queue>,
     pipe: String,
     relay: Option<Relay>,
     words: Arc<Mutex<Vec<String>>>,
@@ -141,28 +184,22 @@ impl Encoder {
                 if w.len() > 8 { w.remove(0); }
             }
         });
-        let (vt, vr): (_, Receiver<Arc<Frame>>) = sync_channel(QUEUE);
+        let (queue, pictures, sounds) = Queue::new();
         let mut stdin = child.stdin.take().unwrap();
-        std::thread::spawn(move || { for f in vr { if stdin.write_all(&f.nv12).is_err() { break; } } });
-        let (at, ar): (_, Receiver<Vec<u8>>) = sync_channel(QUEUE);
+        std::thread::spawn(move || { while let Some(f) = pictures.next() { if stdin.write_all(&f.nv12).is_err() { break; } } });
         std::thread::spawn(move || {
             let mut out = out;
             unsafe { let _ = ConnectNamedPipe(HANDLE(out.as_raw_handle()), None); }
-            for b in ar { if out.write_all(&b).is_err() { break; } }
+            while let Some(b) = sounds.next() { if out.write_all(&b).is_err() { break; } }
         });
-        Ok(Encoder { child, _job: job, video: Some(vt), audio: Some(at), pipe, relay, words, counted: (0, Instant::now()) })
+        Ok(Encoder { child, _job: job, queue: Some(queue), pipe, relay, words, counted: (0, Instant::now()) })
     }
 
     /// One picture and the sound that belongs to it. Never waits. Err: the encoder or the line is stuck or gone.
     pub fn push(&mut self, f: Arc<Frame>, sound: Vec<u8>) -> Result<(), String> {
         if let Ok(Some(_)) = self.child.try_wait() { return Err(self.why("the video encoder stopped")); }
-        let v = self.video.as_ref().unwrap().try_send(f);
-        let a = self.audio.as_ref().unwrap().try_send(sound);
-        match (v, a) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Err(TrySendError::Full(_)), _) | (_, Err(TrySendError::Full(_))) => Err(self.why("the internet connection is too slow or stuck")),
-            _ => Err(self.why("the video encoder stopped")),
-        }
+        let up = self.up();
+        self.queue.as_mut().unwrap().push(f, sound, up, Instant::now()).map_err(|e| self.why(match e { Stop::Stuck => "the internet connection is too slow or stuck", Stop::Gone => "the video encoder stopped" }))
     }
 
     pub fn check(&self) -> Result<(), String> {
@@ -172,6 +209,9 @@ impl Encoder {
             _ => Ok(()),
         }
     }
+
+    /// Pictures that found no room while the connection came up.
+    pub fn left_out(&self) -> u32 { self.queue.as_ref().map_or(0, |q| q.left_out) }
 
     pub fn up(&self) -> bool { self.relay.as_ref().is_none_or(|r| r.line() == Line::Up) }
 
@@ -197,9 +237,77 @@ impl Drop for Encoder {
         self.relay = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
-        self.video = None;
-        self.audio = None;
+        self.queue = None;
         // If ffmpeg never opened the sound pipe, its thread still waits for someone: be that someone.
         let _ = std::fs::OpenOptions::new().read(true).open(&self.pipe);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What has been pushed with the number `n` arrives as a pair with the same number.
+    struct Rig { q: Queue, v: Tail<Arc<Frame>>, a: Tail<Vec<u8>>, t: Instant, n: i64 }
+    impl Rig {
+        fn new() -> Rig { let (q, v, a) = Queue::new(); Rig { q, v, a, t: Instant::now(), n: 0 } }
+        fn push(&mut self, up: bool) -> Result<(), Stop> {
+            self.n += 1;
+            self.t += Duration::from_micros(33_333);
+            self.q.push(Arc::new(Frame { t: self.n, nv12: vec![] }), self.n.to_le_bytes().to_vec(), up, self.t)
+        }
+        fn take(&mut self) -> i64 {
+            let (f, s) = (self.v.next().unwrap(), self.a.next().unwrap());
+            assert_eq!(f.t.to_le_bytes().to_vec(), s, "picture and sound belong together");
+            f.t
+        }
+        fn waiting(&self) -> usize { self.q.waiting[0].load(Ordering::Relaxed) }
+        /// Pictures until the stall is noticed.
+        fn stall(&mut self) -> usize { (1..1000).find(|_| self.push(true) == Err(Stop::Stuck)).unwrap() }
+    }
+
+    #[test]
+    fn a_slow_start_is_no_fault() {
+        let mut r = Rig::new();
+        for _ in 0..20 * 30 { assert_eq!(r.push(false), Ok(())); }
+        assert_eq!((r.waiting(), r.q.left_out), (QUEUE, 540), "no more memory than before");
+        // The server says yes; ffmpeg works through the pile at three times the speed.
+        for _ in 0..30 { assert_eq!(r.push(true), Ok(())); for _ in 0..3 { if r.waiting() > 0 { r.take(); } } }
+        assert_eq!(r.waiting(), 0);
+        r.push(true).unwrap();
+        assert_eq!(r.take(), r.n, "from here on nothing is late");
+    }
+
+    #[test]
+    fn sound_that_waits_alone_is_no_fault_either() {
+        // ffmpeg opens the pictures first and the sound a little later.
+        let mut r = Rig::new();
+        for _ in 0..90 { r.push(false).unwrap(); if r.waiting() > 0 { let _ = r.v.next(); } }
+        assert_eq!(r.q.left_out, 30);
+    }
+
+    #[test]
+    fn a_stall_in_the_middle_is_found_after_two_seconds() {
+        let mut r = Rig::new();
+        for _ in 0..10 * 30 { r.push(true).unwrap(); r.take(); }
+        assert_eq!(r.stall(), QUEUE + 1);
+        assert_eq!(r.q.left_out, 0);
+    }
+
+    #[test]
+    fn a_stall_right_after_a_slow_start_too() {
+        let mut r = Rig::new();
+        for _ in 0..5 * 30 { r.push(false).unwrap(); }
+        let n = r.stall();
+        assert!((60..=62).contains(&n), "{n}");
+    }
+
+    #[test]
+    fn an_encoder_that_is_gone_is_said_at_once() {
+        let mut r = Rig::new();
+        r.push(true).unwrap();
+        let Rig { mut q, v, a, t, .. } = r;
+        drop((v, a));
+        assert_eq!(q.push(Arc::new(Frame { t: 0, nv12: vec![] }), vec![], true, t), Err(Stop::Gone));
     }
 }

@@ -78,7 +78,6 @@ pub struct App {
     ai_text: [String; 8],
     /// Which of the AI card's copy buttons was pressed last.
     ai_copied: (usize, i64),
-    told: bool,
     copied: i64,
     open_row: Option<usize>,
     tex: Option<egui::TextureHandle>,
@@ -112,7 +111,7 @@ impl App {
         let ai_text = [ai.base.clone(), ai.model.clone(), ai.key.clone(), num(ai.every), num(ai.price_in), num(ai.price_out), num(ai.cap), num(ai.app_every)];
         let mut a = App {
             operator: if t.instance.is_some() && set.operator.is_empty() { "Mina".into() } else { set.operator }, instance: t.instance.unwrap_or(set.instance), server: set.server, s, threads,
-            asking: None, leaving: 0, ai_open: false, ai_tab: Who::Nobody, ai_agreed: false, ai_backup: Who::Nobody, ai_backup_agreed: false, ai_text, ai_copied: (0, 0), told: false, copied: 0, open_row: None, tex: None, tex_t: 0, born: now(), shot: false, auto_set: false, auto_ai: false, did: 0, title: Tally::Off,
+            asking: None, leaving: 0, ai_open: false, ai_tab: Who::Nobody, ai_agreed: false, ai_backup: Who::Nobody, ai_backup_agreed: false, ai_text, ai_copied: (0, 0), copied: 0, open_row: None, tex: None, tex_t: 0, born: now(), shot: false, auto_set: false, auto_ai: false, did: 0, title: Tally::Off,
         };
         a.keep();
         a
@@ -712,7 +711,7 @@ impl App {
         } else {
             let why = if name(&self.instance, 40).is_empty() { Some("Name your instance") } else { missing(st, vr, self.s.latest(3).is_some()) };
             if button(ui, b, why.unwrap_or("START SENDING"), if why.is_some() { 21.0 } else { 28.0 }, MINT, NAVY, open && why.is_none()).clicked() {
-                if self.s.consent.load(Ordering::Relaxed) { self.s.start(); } else { self.asking = Some(Ask::Send); self.told = false; }
+                if self.s.consent.load(Ordering::Relaxed) { self.s.start(); } else { self.asking = Some(Ask::Send); }
             }
         }
         let (text, ink) = match &st.sending {
@@ -765,6 +764,8 @@ impl App {
         p.text(b.min + vec2(28.0, 14.0), Align2::LEFT_TOP, "Before anything leaves this PC", bold(30.0), NAVY);
         let (x, w) = (b.min.x + 28.0, b.width() - 56.0);
         let (c, cw) = (x + 128.0, w - 128.0);
+        // Asking to join has one more sentence at the end; without it the parts stand further apart.
+        let gap = if ask == Ask::Join { 10.0 } else { 16.0 };
         let mut y = b.min.y + 76.0;
         let head = |y: f32, s: &str| { p.text(pos2(x, y + 2.0), Align2::LEFT_TOP, s, bold(13.5), RUST); };
         let (sound, photos, count, style) = { let g = self.s.settings(); (g.sound, g.photos, g.passengers, g.style) };
@@ -786,13 +787,13 @@ impl App {
         y += 27.0;
         if tick(ui, pos2(c, y), count, "Count the passengers in my instance (only the number is sent)", cw) { self.s.settings().passengers = !count; self.s.save(); }
         y += 27.0;
-        y += wrap(ui, pos2(c + 30.0, y), cw - 30.0, "For that the program reads VRChat's own log on this PC, also while your camera is off. Nobody's name leaves it.", light(14.5), NAVY) + 9.0;
+        y += wrap(ui, pos2(c + 30.0, y), cw - 30.0, "For that the program reads VRChat's own log on this PC, also while your camera is off. Nobody's name leaves it.", light(14.5), NAVY) + gap - 1.0;
         head(y, "WHERE TO");
         let host = self.s.server();
         let host = host.split("://").nth(1).unwrap_or("the server").to_string();
-        y += wrap(ui, pos2(c, y), cw, &format!("To {host}. The director looks at it there and decides what goes on the public radio screen. What goes on air can be watched, and recorded, by anyone."), light(15.5), NAVY) + 10.0;
+        y += wrap(ui, pos2(c, y), cw, &format!("To {host}. The director looks at it there and decides what goes on the public radio screen. What goes on air can be watched, and recorded, by anyone."), light(15.5), NAVY) + gap;
         head(y, "STAYS HERE");
-        y += wrap(ui, pos2(c, y), cw, "The names of the people around you, your microphone, Discord, other windows, your files. No autostart, no updates.", light(15.5), NAVY) + 10.0;
+        y += wrap(ui, pos2(c, y), cw, "The names of the people around you, your microphone, Discord, other windows, your files. No autostart, no updates.", light(15.5), NAVY) + gap;
         head(y, "YOUR CAMERA");
         let half = (cw - 12.0) / 2.0;
         for (i, (l, auto)) in [("The program films the crowd", true), ("I hold the camera myself", false)].into_iter().enumerate() {
@@ -800,9 +801,9 @@ impl App {
             if button(ui, r(c + i as f32 * (half + 12.0), y - 2.0, half, 32.0), l, 15.5, if sel { NAVY } else { CREAM }, if sel { MINT } else { NAVY }, true).clicked() { self.s.settings().style = if auto { Style::Gentle } else { Style::Off }; self.s.save(); }
         }
         y += 34.0;
-        y += wrap(ui, pos2(c, y), cw, if style != Style::Off { "While you send, it drives your VRChat camera by OSC, up to 18 m around the crowd you stand in. It films everybody there." } else { "The program only sends what your camera sees and controls nothing." }, light(14.5), NAVY) + 10.0;
+        y += wrap(ui, pos2(c, y), cw, if style != Style::Off { "While you send, it drives your VRChat camera by OSC, up to 18 m around the crowd you stand in. It films everybody there." } else { "The program only sends what your camera sees and controls nothing." }, light(14.5), NAVY) + gap;
         head(y, "TO STOP");
-        y += wrap(ui, pos2(c, y), cw, "Press STOP SENDING, or right-click the little lamp next to the clock, or close the program. It ends at once. In a private instance (invite, invite+) it stops by itself and asks you.", light(15.5), NAVY) + 10.0;
+        y += wrap(ui, pos2(c, y), cw, "Press STOP SENDING, or right-click the little lamp next to the clock, or close the program. It ends at once. In a private instance (invite, invite+) it stops by itself and asks you.", light(15.5), NAVY) + gap;
         head(y, "TELL PEOPLE");
         let line = if sound { CHAT_SOUND } else { CHAT_LINE };
         let q = r(c, y, cw, 60.0);
@@ -810,14 +811,11 @@ impl App {
         wrap(ui, q.min + vec2(12.0, 9.0), cw - 122.0, line, light(14.5), CREAM);
         let done = t - self.copied < 3 * SECOND && self.copied != 0;
         if button(ui, r(q.max.x - 98.0, q.center().y - 17.0, 86.0, 34.0), if done { "Copied" } else { "Copy" }, 15.0, MINT, NAVY, true).clicked() { ui.ctx().copy_text(line.into()); self.copied = t; }
-        y = q.max.y + 9.0;
-        if ask == Ask::Send && tick(ui, pos2(c, y), self.told, "I have told the people in my instance", cw) { self.told = !self.told; }
-        if ask == Ask::Join { wrap(ui, pos2(c, y + 2.0), cw, "Now only your name and the name of your instance go out, and the number once you are in. The camera waits until you press START.", light(14.5), NAVY); }
+        if ask == Ask::Join { wrap(ui, pos2(c, q.max.y + 11.0), cw, "Now only your name and the name of your instance go out, and the number once you are in. The camera waits until you press START.", light(14.5), NAVY); }
         let y = b.max.y - 58.0;
         if button(ui, r(x, y, 130.0, 44.0), "Not now", 17.0, CREAM, NAVY, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.asking = None; }
         let go = r(b.max.x - 28.0 - 430.0, y, 430.0, 44.0);
-        let ok = ask == Ask::Join || self.told;
-        if button(ui, go, match ask { Ask::Join => "I UNDERSTAND, ASK TO JOIN", Ask::Send if ok => "OK, START SENDING", Ask::Send => "Tick the last box first" }, 20.0, MINT, NAVY, ok).clicked() {
+        if button(ui, go, match ask { Ask::Join => "I UNDERSTAND, ASK TO JOIN", Ask::Send => "OK, START SENDING" }, 20.0, MINT, NAVY, true).clicked() {
             self.asking = None;
             match ask {
                 Ask::Join => { logln!("page read, asking to join"); self.s.wish().join = true; }
@@ -930,7 +928,7 @@ impl App {
         let box_ = r(x, top, w, 86.0);
         p.rect_filled(box_, 5.0, NAVY);
         wrap(ui, box_.min + vec2(14.0, 6.0), w - 28.0, &words, light(14.5), CREAM);
-        if !on { tick(ui, pos2(x, top + 91.0), w, "ai-agree", "I agree, and I have told the people in my instance", &mut self.ai_agreed); }
+        if !on { tick(ui, pos2(x, top + 91.0), w, "ai-agree", "I agree", &mut self.ai_agreed); }
         else { p.text(pos2(x, top + 106.0), Align2::LEFT_CENTER, "Switched on. You agreed to this.", bold(16.0), NAVY); }
         if host { self.backup(ui, st, pos2(x, top + 132.0), w); }
         if close(ui) { self.ai_open = false; }
