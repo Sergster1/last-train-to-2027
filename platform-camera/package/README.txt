@@ -18,18 +18,28 @@ middle of the crowd, face the stage, press MARK. It keeps within 18 m of that sp
 STOP NOW ends it at once. When a wall is in the way it looks for another place, and viewers see a card meanwhile.
 I hold it: the program only sends the picture and controls nothing.
 
+PRIVATE INSTANCES
+When you join an invite or invite+ instance, the camera stops by itself, before anything from there is sent.
+You can start it again with "Send anyway", for that one instance only, if everyone there knows.
+
+PASSENGERS
+The radio screen shows how many people ride along in all instances. Once you are accepted, the program counts the people in
+your instance while the radio plays there, also when you do not film. For that it reads VRChat's own log on your PC.
+Only the number is sent, never a name. To switch it off, press COUNT under the preview. If it cannot count, switch on
+Logging in VRChat's settings.
+
 BE FAIR
 Everybody in your instance may be seen by anyone watching, and recorded. Tell them; the program has a line to copy.
 Sound is off until you switch it on. Then all voices in VRChat are sent, and you should mute the world's video player
-for yourself. Never sent: your microphone, Discord, other windows, files.
+for yourself. Never sent: names of the people around you, your microphone, Discord, other windows, files.
 
 STOP
-Press STOP SENDING, or right-click the lamp next to the clock, or close the program. Stop before you change instance.
-If VRChat closes, sending stops by itself.
+Press STOP SENDING, or right-click the lamp next to the clock, or close the program.
+If VRChat closes, sending stops by itself. The passengers are counted until you switch that off or close the program.
 
 GOOD TO KNOW
 It writes only to %APPDATA%\PlatformCamera (settings, your encrypted key, log.txt without secrets). No autostart, no
-updates, no statistics, no admin rights. To remove everything: press Leave, then delete this folder and that one.
+updates, no usage statistics, no admin rights. To remove everything: press Leave, then delete this folder and that one.
 
 AI (YOU DO NOT NEED IT)
 A vision AI can pick the shots. It is off at every start, sees a small still picture now and then, and can do nothing

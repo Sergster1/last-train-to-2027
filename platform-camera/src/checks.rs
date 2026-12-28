@@ -59,6 +59,7 @@ pub fn make(st: &State, vr: bool, window: bool, (sound, auto): (bool, bool), t: 
         Server::Trying => c("Server reached", Level::Wait, "asking..."),
         Server::BadTicket => c("Server reached", Level::Bad, "The server does not know this camera (any more). I am asking it why."),
         Server::SwitchedOff => c("Server reached", Level::Bad, "The director switched your camera off. Ask them."),
+        Server::Old(e) => c("Server reached", Level::Bad, e),
         Server::Away(e) => c("Server reached", Level::Bad, &format!("Not reachable: {e}. Check your internet connection. I keep trying.")),
     });
 

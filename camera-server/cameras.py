@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Platform Camera, server side: tickets, people who join, the director's desk, and what the radio screen shows.
 
-    PlatformCamera.exe --HTTPS--> nginx /cam/ --> this (127.0.0.1:18770) --> run/live.json, live_gain, photos.jsonl
+    PlatformCamera.exe --HTTPS--> nginx /cam/ --> this (127.0.0.1:18770) --> run/live.json, live_gain, photos.jsonl, passengers.json
     director's browser --HTTPS--^                      |                       read by radio-screen
                                                        +--> MediaMTX: who may send video (video_server.py)
 
 Standard library only. Runs as the normal user. Settings are in site.conf, the protocol is described in CAMERAS.md.
-Rules it keeps: nothing goes on screen unless the director (or a schedule the director switched on) put it
-there; what it cannot vouch for goes off air; keys are never logged; nothing a visitor sends becomes a file name.
+Rules it keeps: nothing goes on screen unless the director put it there, or a schedule the director switched on, or the automatic
+director (autodirector.py), and that shows only cameras the director has looked at and approved. What it cannot vouch for goes off
+air; keys are never logged; nothing a visitor sends becomes a file name.
 """
 import argparse
 import base64
@@ -34,6 +35,7 @@ import unicodedata
 import urllib.parse
 
 import ai_host
+import autodirector
 import guests
 import settings
 import video_server
@@ -52,7 +54,21 @@ KEEP_PHOTOS = 60
 MAX_WAITING = 40       # photos waiting for the director, all cameras together
 MAX_WAITING_EACH = 6
 
+STILL = 4              # frozen: no part of the picture (64x36) has changed by more than this, of 255 ...
+FROZEN = 45            # ... for so many seconds. The pictures are never exactly the same, also when what is filmed is
+LOOK_SHARE = 0.025     # of one processor core for the looks at one camera, as measured on this machine
+CAN = ()                                             # what a screen can do that has not said anything yet
+ORDERS = ("board", "hide", "hold", "next", "away", "auto")           # the director's buttons for the automatic director
+
 PAGE_OPEN = 15         # seconds after its last question that the director's page counts as open
+
+ABOARD = 100           # people in one instance at most
+FRESH = 15             # seconds: of several cameras in one instance the highest number that is not older counts
+RIDE_GONE = 45         # an instance without news is dropped after this: a reconnect does not make the number jump
+RIDE_COUNTS = 60       # an instance is counted among tonight's rides once a camera has been in it this long
+NEEDS = (1, 0, 0, 2)   # the oldest camera program that may take part: 1.0.0-beta.2, the first that stops in private instances
+PRIVATE = {"invite": "private", "invite+": "private", "unknown": "private", "unseen": "unseen"}       # what a program says -> what the page shows
+PEAK_FROM = calendar.timegm((2026, 12, 31, 9, 0, 0))                 # the highest number starts anew here
 
 JSON_LIMIT, JOIN_LIMIT, PREVIEW_LIMIT, PHOTO_LIMIT = 4096, 2048, 40 * 1024, 6 * 1024 * 1024
 THREADS = 48
@@ -105,6 +121,13 @@ def number(value, low, high, default=0.0):
     except OverflowError:
         return default
     return min(max(value, low), high) if math.isfinite(value) else default
+
+
+def check_version(text):
+    """Refuses a camera program that is too old. The very first one called itself plain "1.0.0", so without "-beta" is older than beta 1."""
+    m = re.fullmatch(r"(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:-beta\.(\d{1,4}))?", text, re.A)
+    if not m or (*map(int, m.groups()[:3]), int(m[4] or 0)) < NEEDS:
+        raise Refuse(426, "Your Platform Camera is too old for this party. Please download the new version, then everything works as before")
 
 
 def digest(text):
@@ -197,7 +220,8 @@ class Buckets:
 # -------------------------------------------------------------- the director's desk
 
 class Camera:
-    KEPT = ("enabled", "instance", "operator", "version", "caption", "message", "ask", "tag", "ai")
+    KEPT = ("enabled", "instance", "operator", "version", "caption", "message", "ask", "tag", "ai", "counts", "hidden")
+    LATER = {"ai": False, "counts": True, "hidden": False}           # not in the files of older versions
 
     def __init__(self, n, label="", guest=None):
         self.n, self.feed, self.label = n, f"cam/{n}", label
@@ -210,14 +234,21 @@ class Camera:
         self.preview, self.preview_no = b"", 0
         self.checked = False                         # preview: our own look at the video, or only sent by the program
         self.look_at, self.look_wait, self.looking = -1e9, 0, False
+        self.grey, self.still_since, self.look = b"", 0.0, None      # what our last look says about black and frozen, see `measure`
+        self.hidden = False                          # the director pressed HIDE: no schedule brings it back either
         self.addresses = {}                          # who used this ticket lately, to notice a shared one
         self.sending_photo = False
+        self.paused, self.private = False, ""        # its program has stopped it; "private" or "unseen" while it sends from such a place
+        self.counts = True                           # its passengers are part of the sum; the director's choice
+        self.has_key = False                         # was told this server's ride_key
+        self.aboard, self.ride, self.aboard_at, self.ride_since = 0, "", -1e9, 0.0          # no ride: no number
 
 
 class Desk:
     """Everything that is decided. One lock; every public method takes it. Clocks can be replaced in tests."""
 
-    def __init__(self, run, keys, stops, clock=time.time, mono=time.monotonic, offset=0.0, data=None, schedule="", rtsp=""):
+    def __init__(self, run, keys, stops, clock=time.time, mono=time.monotonic, offset=0.0, data=None, schedule="", rtsp="", form="wall", scenes=()):
+        self.scenes = scenes                             # when a scene that must not be covered is in the picture, see load_scenes
         self.run, self.stops, self.clock, self.mono, self.offset = run, stops, clock, mono, offset
         self.data, self.rtsp, self.first_entry = data or run, rtsp, schedule
         self.lock = threading.RLock()
@@ -232,7 +263,14 @@ class Desk:
         self.ai, self.ai_stopped = None, False       # ai_host.Host if there is a key
         # {"feed","caption","since","by": schedule id or None,"until","wall": [],"focus": None,"without": []}
         # With a party wall "wall" has 2 to 4 {"feed","caption","since"}, the main room first, and "feed" is the main room.
+        # From the automatic director: "by" is "auto", and "raw" is what it wants in the file.
         self.live = None
+        self.auto, self.orders, self.told = autodirector.fresh(), [], NOTHING_TOLD             # its memory, buttons, last answer
+        self.wanted_form, self.faulty_until = form, -1e9
+        self.shut = []                               # feeds whose doors the screen closes at once and keeps closed until they are on air again
+        self.can = list(CAN)                         # what the radio's screen says it can do: "shut", "train". Without "shut" no camera of anybody may go on it
+        self.status, self.file = (None, None), None  # status.json as last read; live.json as last written
+        self.look_cost = 0.0                         # processor seconds of one look, as measured
         self.next = None                             # a feed or "wall"
         self.wall = []                               # the feeds chosen for the wall, in order. On air only after "take"
         self.gain = 0.0
@@ -241,10 +279,15 @@ class Desk:
         self.events = collections.deque(maxlen=30)
         self.notes, self.source_bad_since = {}, {}  # what live_source.sh says about each feed
         self.saved_at = -1e9
+        # Passengers. Programs scramble the name of their instance with this key, so that two in one instance count once
+        # and nobody here learns which it is. Only in memory, a new one at every start; neither it nor a ride is ever logged.
+        self.ride_key, self.host = secrets.token_hex(16), urllib.parse.urlsplit(rtsp).hostname or ""
+        self.peak, self.rides_seen, self.counted_at, self.count_file = 0, set(), self.now(), ({}, self.mono() + FRESH + 8)
         self.schedule = self.prepared()
         for d in ("photos", "photos_waiting", "source"):
             os.makedirs(os.path.join(run, d), exist_ok=True)
         self.load()
+        self.direct()
 
     def now(self):
         return self.clock() + self.offset
@@ -269,15 +312,27 @@ class Desk:
             f.write(text if isinstance(text, bytes) else text.encode("utf-8"))
         os.replace(path + ".tmp", path)
 
-    def put_live(self):
-        out = {k: self.live[k] for k in ("feed", "caption", "since")} if self.live else {}
+    def content(self):
+        """What live.json should say now."""
+        out = dict(self.live.get("raw") or {k: self.live[k] for k in ("feed", "caption", "since")}) if self.live else {}
         if self.live and self.live["wall"]:
-            out["wall"] = [{k: e[k] for k in ("feed", "caption")} for e in self.live["wall"]]
+            if not self.by_auto():
+                out["wall"] = [{k: e[k] for k in ("feed", "caption")} for e in self.live["wall"]]
             if self.live["focus"]:
                 out["focus"] = self.live["focus"]
+        if self.shut and "shut" in self.can:
+            out["shut"] = list(self.shut)
+        return out
+
+    def put_live(self):
+        on = self.feeds()
+        self.shut = [f for f in self.shut if f not in on]
+        out = self.content()
         try:
             self.put("live.json", json.dumps(out, ensure_ascii=False))
+            self.file = out
         except OSError:
+            self.file = None
             if self.live:
                 raise
             try:                                     # disk full: a missing file also means "nothing on air"
@@ -294,7 +349,7 @@ class Desk:
             }, ensure_ascii=False, indent=1), self.data)
             self.put("cameras_state.json", json.dumps({
                 "alive": self.clock(), "live": self.live, "next": self.next, "wall": self.wall, "gain": self.gain,
-                "last_id": self.last_id, "photos": self.photos, "schedule": self.schedule,
+                "last_id": self.last_id, "photos": self.photos, "schedule": self.schedule, "auto": self.auto, "shut": self.shut, "can": self.can,
             }, ensure_ascii=False, indent=1))
         except OSError as e:
             log(f"could not save the state: {e.strerror}")
@@ -305,7 +360,8 @@ class Desk:
         try:
             with open(path, encoding="utf-8") as f:
                 old = json.load(f)
-            kept = {int(n): {**{k: c[k] for k in Camera.KEPT if k != "ai"}, "ai": c.get("ai") is True} for n, c in old["cameras"].items()}
+            kept = {int(n): {**{k: c[k] for k in Camera.KEPT if k not in Camera.LATER}, **{k: c.get(k, v) is True for k, v in Camera.LATER.items()}}
+                    for n, c in old["cameras"].items()}
             self.book.load(old)
             self.ai_stopped = old.get("ai_stopped") is True
         except FileNotFoundError:
@@ -336,10 +392,15 @@ class Desk:
             self.photos = [p for p in old["photos"] if p["n"] in self.keys and os.path.exists(self.waiting(p))]
             for feed in {f"cam/{n}" for n in self.cameras.keys() - self.keys.keys()}:
                 self.unplan(feed)
+            self.can, self.shut = [x for x in old.get("can", CAN) if x in ("shut", "train")], [f for f in old.get("shut", []) if isinstance(f, str)]
+            self.auto = old["auto"] if isinstance(old.get("auto"), dict) else self.auto
+            for feed, r in self.auto["cams"].items():                    # the approved ones have some seconds to report, as those on air
+                if r["board"] and not r["ill"] and self.camera_of(feed):
+                    self.camera_of(feed).good_at = self.mono()
             live = old["live"] and {"wall": [], "focus": None, "without": [], **old["live"]}
             stay = [e for e in live["wall"] or [live] if e["feed"] == "obs" or self.camera_of(e["feed"])] if live else []
-            if stay and 0 <= self.clock() - old["alive"] <= RESUME_WITHIN:
-                self.live = self.with_feeds(live, stay)          # a short restart: carry on, the cameras have 20 s to report
+            if stay and 0 <= self.clock() - old["alive"] <= RESUME_WITHIN and (live["by"] != "auto" or len(stay) == len(live["wall"] or [live])):
+                self.live = live if live["by"] == "auto" else self.with_feeds(live, stay)          # a short restart: carry on, the cameras have 20 s to report
                 for camera in filter(None, map(self.camera_of, self.feeds())):
                     camera.good_at = self.mono()
                 self.say(f"Server restarted, still on air: {self.on_air_name()}")
@@ -352,6 +413,7 @@ class Desk:
         except Exception as e:                       # damaged: start clean and off air, keep the file for a look
             log(f"state file not usable ({type(e).__name__}), starting fresh")
             self.live, self.next, self.wall, self.photos, self.schedule = None, None, [], [], self.prepared()
+            self.auto, self.shut, self.can = autodirector.fresh(), [], []                      # nobody is approved
             shutil.copyfile(path, path + ".bad")
         try:
             with open(os.path.join(self.run, "photos.jsonl"), encoding="utf-8") as f:
@@ -359,6 +421,7 @@ class Desk:
             self.last_id = max([self.last_id] + [p["id"] for p in self.shown])
         except (OSError, ValueError, KeyError, TypeError):
             self.shown = []
+        self.load_peak()
         known = {os.path.basename(self.waiting(p)) for p in self.photos}
         for name in os.listdir(os.path.join(self.run, "photos_waiting")):
             if name not in known:
@@ -416,19 +479,179 @@ class Desk:
         focus = live["focus"] if len(entries) > 1 and live["focus"] and live["focus"]["feed"] in [e["feed"] for e in entries] else None
         return {**live, **entries[0], "wall": entries if len(entries) > 1 else [], "focus": focus}
 
+    def by_auto(self):
+        return bool(self.live) and self.live["by"] == "auto"
+
     def air(self, live):
         """Changes what is on air, or nothing at all if the file cannot be written."""
-        before, self.live = self.live, live
+        before, shut, self.live = self.live, self.shut, live
         try:
             self.put_live()
         except OSError:
-            self.live = before
+            self.live, self.shut = before, shut
             raise
         self.source_bad_since = {f: t for f, t in self.source_bad_since.items() if f in self.feeds()}
 
     def ready(self, feed):
         camera = self.camera_of(feed)
         return feed == "obs" or bool(camera and camera.enabled and self.mono() - camera.good_at <= READY_WITHIN)
+
+    # ---- the automatic director, see autodirector.py
+
+    def board_id(self, n):
+        """Who has this number now, for the approval. Not the hash of the key, that is nobody's business."""
+        return digest("board" + self.keys[n]).hex()[:12]
+
+    def approved(self, c):
+        r = self.auto["cams"].get(c.feed)
+        return bool(r and r["board"] and r["id"] == self.board_id(c.n))
+
+    def form(self):
+        return "train" if self.wanted_form == "train" and "train" in self.can else "wall"
+
+    def direct(self):
+        """One step: tells the automatic director how things are and does what it decides. Returns what it has to say. Called four
+        times a second, and at once when a button is pressed or a camera has to go."""
+        orders, self.orders, m, out = self.orders, [], self.mono(), None
+        screen = self.screen() or {"wall": {}, "max": None, "lead": None, "age": 1e9}
+        if m >= self.faulty_until:
+            cams = {c.feed: {"id": self.board_id(c.n), "enabled": c.enabled, "paused": c.paused or "shut" not in self.can, "silent": m - c.good_at, "previewed": self.looked(c),
+                             "caption": self.words(c.feed), "audio_db": c.audio_db, "music": c.music, "home": "", "look": c.look}
+                    for c in (self.cameras[n] for n in sorted(self.keys))}
+            seen = {"lead": screen["lead"], "max": screen["max"], "at": self.now() - screen["age"], "states": screen["wall"], "shut": "shut" in self.can,
+                    "manual": bool(self.live) and not self.by_auto(), "print": False, "scene_until": screen.get("scene_until")}      # "print": the photograph is not built yet
+            try:
+                out = autodirector.step(self.now(), cams, seen, orders, self.auto, self.stops, self.form(), self.scenes)
+            except Exception as e:                   # the screen goes dark and it starts again; who was approved stays approved
+                tb = e.__traceback__
+                while tb.tb_next:
+                    tb = tb.tb_next
+                self.faulty_until = m + 5
+                self.say(f"The automatic director had a fault ({type(e).__name__}, line {tb.tb_lineno}). It starts again in a few seconds", alert=True)
+        if out is None:
+            self.auto, self.told = only_approvals(self.auto, {q.get("feed") for q in orders if q["do"] == "hide"}), NOTHING_TOLD
+        else:
+            self.auto, self.told = out["state"], out
+            for feed in out["shut"]:
+                self.bar(feed)
+        before = self.feeds()
+        if out is None or out["live"] is not None or not self.auto["auto"]:
+            self.live = self.from_auto(out and out["live"]) if not self.live or self.by_auto() else self.live
+        try:
+            if self.content() != self.file:
+                self.put_live()                      # first the screen, then everything that takes time
+        except OSError:
+            self.off("the disk is full", True)
+        if self.feeds() != before:
+            log("automatic: " + (", ".join(map(self.name, self.feeds())) or "nobody") + " on screen")
+        for text in out["notes"] if out else ():
+            self.say(text)
+        if out is None or out["save"]:
+            self.save()
+        return out["notes"] if out else []
+
+    def from_auto(self, raw):
+        """Its decision in the form of `live`. The times of the screen's file are those of this server's clock, also in a rehearsal."""
+        if not raw:
+            return None
+        raw = {**raw, "since": int(raw["since"] - self.offset), "form": self.form()}
+        since = {e["feed"]: e["since"] for e in self.entries()}
+        entries = [{"feed": e["feed"], "caption": e["caption"], "since": since.get(e["feed"], int(self.clock()))} for e in raw.get("wall") or [raw] if e["feed"]]
+        live = self.with_feeds({"by": "auto", "until": None, "focus": self.live and self.live["focus"], "without": []}, entries)
+        return {**live, "feed": raw["feed"], "caption": raw["caption"], "raw": raw}
+
+    def bar(self, feed):
+        """The screen closes the doors of this one at once and never opens them again before it is on air again."""
+        if feed not in self.shut:
+            self.shut = self.shut + [feed]
+
+    def drop(self, feed, why="", hide=False):
+        """This camera leaves the screen now, whoever has put it there. `hide`: it also needs a new approval."""
+        self.bar(feed)
+        if hide:
+            self.orders.append({"do": "hide", "feed": feed})
+        if not self.by_auto():
+            self.off(why, feed=feed)
+        self.direct()
+        if feed in self.feeds():                     # cannot happen; if it does, rather nobody than this one
+            self.off(why, True)
+
+    def order(self, d):
+        """A button for the automatic director. Returns what it answers."""
+        with self.lock:
+            do, on, n = d.get("do"), d.get("on"), d.get("n")
+            c = self.cameras[n] if type(n) is int and n in self.keys else None
+            if do not in ORDERS or do in ("board", "hold", "auto") and not isinstance(on, bool) or do in ("board", "hide") and not c:
+                raise Refuse(400, "Bad request")
+            if do == "hide" or do == "board" and not on:
+                c.hidden = True
+                self.not_next(c.feed)
+                self.drop(c.feed, "hidden", hide=True)
+                self.save()
+                return []
+            if do == "board":
+                if d.get("id") != self.board_id(n):
+                    raise Refuse(409, "Somebody else has this number now. Look again")
+                if not c.enabled:
+                    raise Refuse(409, f"Ticket {n} is switched off")
+                if not self.looked(c):
+                    raise Refuse(409, f"Look at camera {n} first: the server has no picture of it right now")
+                c.hidden = False
+            if do == "away" and not self.by_auto():
+                self.off()
+            self.orders.append({"do": do, "on": on, "feed": c and c.feed, "id": d.get("id")})
+            notes = self.direct()
+            self.save()
+            return notes
+
+    def off_air(self):
+        """The big button: nothing on the screen, and the automatic does not bring anything back in the next moments."""
+        with self.lock:
+            if self.live and not self.by_auto() or not self.auto["auto"]:
+                self.off()
+            else:
+                self.order({"do": "away"})
+
+    def headline(self):
+        """One line for the director: what is happening and why. Names are the captions."""
+        s, t, form = self.auto, self.now() + self.auto["lead"], self.form()
+        short = lambda f: clean(self.words(f), 24) or self.name(f)
+        wait = lambda at: f"{max(0, math.ceil(at - t))} s" if at - t < 100 else f"{round((at - t) / 60)} min"
+        count = lambda n, what: f"{n} {what}" + ("" if n == 1 else "s")
+        cams, on = s["cams"], self.feeds()
+        ticked = [f for f in cams if cams[f]["board"]]
+        healthy = [f for f in ticked if not cams[f]["ill"]]
+        if "shut" not in self.can:
+            return ("The radio screen is too old to hide a camera at once" if self.screen() else "The radio screen has not said yet that it can hide a camera at once") + ", so no camera is shown."
+        if not s["auto"]:
+            return "AUTO is off. Cameras come on by hand only."
+        if self.live and not self.by_auto():
+            return f"You show {', '.join(map(short, on))} by hand. AUTO goes on {autodirector.AFTER_MANUAL} s after OFF AIR."
+        if s["rest"] and s["rest"] - t <= autodirector.AFTER_MANUAL:
+            return f"Cameras come back by themselves in {wait(s['rest'])}."
+        if s["rest"]:
+            return f"The train is away. It comes back by itself in {wait(s['rest'])}."
+        coming = next((q for q in s["cues"] if q["do"] != "off"), None)
+        names = ", ".join(map(short, coming["feeds"])) if coming else ""
+        if on:
+            head = f"Showing {len(on)} of {count(len(ticked), 'camera')}"
+            if s["hold"]:
+                return head + f". HOLD: they stay for another {wait(s['hold'])} at most."
+            if any(-autodirector.LAST[form] < t - x["at"] < autodirector.FREEZE for x in self.stops):
+                return head + ". Nothing changes until 20 s after midnight."
+            if coming:
+                return head + (f", next: {names} in {wait(coming['at'])}." if names else f", next change in {wait(coming['at'])}.")
+            return head + (f". The doors close in {wait(s['cues'][0]['at'])}." if s["cues"] else ".")
+        if not ticked:
+            sending = sum(self.ready(f) for f in cams)
+            return "Nobody is approved yet" + (f": {count(sending, 'camera')} {'is' if sending == 1 else 'are'} sending." if sending else ", and no camera is sending.")
+        if not healthy:
+            return "Nobody to show. " + ", ".join(f"{short(f)}: {cams[f]['ill']}" for f in ticked[:3]) + (f" and {len(ticked) - 3} more." if len(ticked) > 3 else ".")
+        if names:
+            return f"Next: {names} in {wait(coming['at'])}."
+        plan = s["coming"]
+        return f"Only the night train, on purpose. {count(len(healthy), 'camera')} ready" + (f", next in {wait(plan['start'])}" if plan and plan["start"] > t else "") + (
+            f" for {plan['stop']}." if plan and plan["stop"] else ".")
 
     # ---- from the camera programs
 
@@ -443,7 +666,7 @@ class Desk:
                 self.say(f"Camera {n} connected: {c.label if c.guest else c.instance or 'no name'}")
             c.beat_at = self.mono()
             self.save()
-            return self.seat_of(n)
+            return {**self.seat_of(n), "passengers": self.count_with(c)}
 
     def seat_of(self, n):
         return {"n": n, "rtsp": f"{self.rtsp}/cam/{n}", "user": f"cam{n}", "video": VIDEO}
@@ -454,16 +677,104 @@ class Desk:
             c.state = body.get("state") if body.get("state") in ("idle", "sending", "error") else "error"
             c.fps, c.kbps = number(body.get("fps"), 0, 240), int(number(body.get("kbps"), 0, 99999))
             c.audio_db, c.music = number(body.get("audio_db"), -90, 10, -90.0), body.get("music_warning") is True
+            place, before = body.get("place"), (c.paused, c.private)
+            c.paused = body.get("pause") is True
+            if c.paused:
+                c.state, c.fps, c.kbps = "idle", 0.0, 0
+            c.private = PRIVATE.get(place, "") if isinstance(place, str) and c.state == "sending" else ""
+            if c.paused and not before[0]:
+                self.let_go(c)
+            if c.private == "private" and before[1] != "private":
+                self.say(f"Camera {n} sends from a private instance", alert=True)
             c.beat_at = m
             c.addresses = {a: t for a, t in {**c.addresses, address: m}.items() if m - t < 15}
             if c.state == "sending" and c.fps >= 1:
                 c.good_at = m
-            tally = ("live" if c.feed in self.feeds() else "next" if self.next == c.feed or self.next == "wall" and c.feed in self.wall
+            self.hear_aboard(c, body)
+            auto = self.told["tally"].get(c.feed)
+            tally = ("live" if c.feed in self.feeds() or auto == "live" else "next" if auto == "next" or self.next == c.feed or self.next == "wall" and c.feed in self.wall
                      else "ready" if self.ready(c.feed) else "off")
             stop = self.next_stop()
-            return {"tally": tally, "message": c.message, "take_photo": c.ask, "preview": self.watched() and not self.looked(c),
+            return {"tally": tally, "message": c.message or self.auto["auto"] and self.told["messages"].get(c.feed) or "", "take_photo": c.ask, "preview": self.watched() and not self.looked(c),
                     "ai": bool(self.ai and c.guest and c.ai and c.enabled and not self.ai_stopped and self.ai.room(c.guest["key"])),
+                    "passengers": self.count_with(c),
                     "midnight": stop and {"name": stop["name"], "in": max(0, math.ceil(stop["at"] - self.now()))}}
+
+    def let_go(self, c):
+        """Its program has paused the camera: off the screen at once, and no last picture is kept. When it is back, the automatic
+        director or the schedule takes it again by itself; if it was on by hand, one press does."""
+        c.good_at, c.preview, c.checked, c.grey, c.look = -1e9, b"", False, b"", None
+        by = self.live["by"] if c.feed in self.feeds() else "auto"
+        self.drop(c.feed, "paused by its program")
+        if by == "auto":
+            return self.save()
+        if self.live:
+            self.live["without"] = [f for f in self.live["without"] if f != c.feed]
+        else:
+            for e in self.schedule:
+                if by is not None and e["id"] == by:
+                    e["status"], e["retry"] = "waiting", 0
+        if by is None:
+            self.next = self.next or ("wall" if self.live and len(self.wall) > 1 else c.feed)
+        self.save()
+
+    # ---- passengers: everybody in the instances of the cameras, see "Passengers" in the protocol
+
+    def count_with(self, c):
+        c.has_key = True
+        return {"key": self.ride_key, "host": self.host}
+
+    def hear_aboard(self, c, body):
+        """A missing number says nothing new, null or nonsense takes the last one back. One camera has one number, so nobody can add more than ABOARD."""
+        if "aboard" not in body or not c.has_key:    # without our key: scrambled for the server before a restart, would count twice
+            return
+        aboard, ride = body["aboard"], body.get("ride")
+        if type(aboard) is not int or not 0 <= aboard <= ABOARD or not isinstance(ride, str) or not re.fullmatch(r"[0-9a-f]{16}", ride, re.A):
+            c.ride = ""
+            return
+        if ride != c.ride:
+            c.ride_since = self.mono()
+        c.aboard, c.ride, c.aboard_at = aboard, ride, self.mono()
+
+    def rides(self):
+        """ride -> people in it. The highest fresh number; if none is fresh, the last one there was."""
+        heard = {}
+        for c in (self.cameras[n] for n in self.keys):
+            age = self.mono() - c.aboard_at
+            if c.ride and c.counts and age < RIDE_GONE:
+                heard.setdefault(c.ride, []).append((age, c.aboard))
+        return {ride: max((n for age, n in all_ if age <= FRESH), default=min(all_)[1]) for ride, all_ in heard.items()}
+
+    def load_peak(self):
+        """The last passengers.json is also what a restart needs."""
+        try:
+            with open(os.path.join(self.run, "passengers.json"), encoding="utf-8") as f:
+                old = json.loads(f.read(4096))
+            self.peak, self.counted_at = int(number(old["peak"], 0, ABOARD * CAMERAS)), number(old["at"], 0, self.clock()) + self.offset
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            pass                                     # none yet, or not one of ours
+
+    def count(self):
+        """For the screen: passengers.json, every 2 s while something changes, else every 10 s. Not in the first seconds after a
+        start, while the cameras come back: the screen goes on with the old file."""
+        with self.lock:
+            m, before, self.counted_at = self.mono(), self.counted_at, self.now()
+            if before < PEAK_FROM <= self.counted_at:
+                self.peak, self.rides_seen = 0, set()
+            rides = self.rides()
+            self.rides_seen |= {c.ride for c in self.cameras.values() if rides.get(c.ride) and c.counts and m - c.ride_since >= RIDE_COUNTS}
+            out = {"aboard": sum(rides.values()), "instances": sum(n > 0 for n in rides.values())}
+            self.peak = max(self.peak, out["aboard"])
+            out.update(peak=self.peak, total_rides=len(self.rides_seen))
+            last, due = self.count_file
+            if m < due and (out == last or m < due - 8):
+                return
+            self.count_file = out, m + 10
+            text = json.dumps({**out, "at": int(self.clock())})
+        try:                                         # after the lock: nobody waits for the disk
+            self.put("passengers.json", text)
+        except OSError:                              # disk full: the file gets old and the screen shows nothing
+            pass
 
     # ---- AI that the host pays for, see ai_host.py
 
@@ -489,7 +800,7 @@ class Desk:
             raise Refuse(400, "A preview must be a small JPEG")
         with self.lock:
             c = self.cameras[n]
-            if not self.looked(c):                   # our own look at the video is better than what a guest says it is
+            if not self.looked(c) and not c.paused:  # our own look at the video is better than what a guest says it is
                 c.preview, c.preview_at, c.preview_no, c.checked = data, self.mono(), c.preview_no + 1, False
         return {"ok": True}
 
@@ -505,27 +816,44 @@ class Desk:
         """The camera that has waited longest for a look, or None."""
         with self.lock:
             m, best, most = self.mono(), None, 1.0
-            for n in self.keys if self.watched() else ():
+            for n in self.keys:                      # with nobody at the page only the approved ones, for black and frozen pictures
                 c = self.cameras[n]
-                every = c.look_wait or (5 if self.next == c.feed else 10 if c.feed in self.feeds() or c.feed in self.wall else 20)
+                if not self.watched() and not self.approved(c):
+                    continue
+                every = c.look_wait or (5 if self.next == c.feed else 10 if c.feed in self.feeds() or c.feed in self.wall or self.told["tally"].get(c.feed) == "next"
+                                        else 20 if self.watched() else 30)
+                every = max(every, self.look_cost / LOOK_SHARE)
                 if self.ready(c.feed) and not c.looking and (m - c.look_at) / every >= most:
                     best, most = c, (m - c.look_at) / every
             if best:
                 best.looking, best.look_at = True, m
             return best
 
-    def seen(self, c, data):
+    def seen(self, c, data, grey=b""):
         size = image_size(data)
         with self.lock:
             c.looking = False
-            if size == ("jpeg", 320, 180) and len(data) < 100_000 and c.enabled:
+            if size == ("jpeg", 320, 180) and len(data) < 100_000 and c.enabled and not c.paused:
                 c.preview, c.preview_at, c.preview_no, c.checked, c.look_wait = data, self.mono(), c.preview_no + 1, True, 0
+                self.measure(c, grey)
             else:                                    # nothing to see: ask less and less often
                 c.look_wait = min(120, max(10, c.look_wait * 2))
+
+    def measure(self, c, grey):
+        """Is it black, does it stand still? `grey`: the same picture in 64x36 grey dots. Dark with something bright in it is a party
+        at night and not black. A new mark for every look, until nothing has moved for FROZEN seconds: then the mark stays."""
+        if len(grey) != video_server.GREY:
+            return
+        if len(c.grey) != len(grey) or max(abs(a - b) for a, b in zip(c.grey, grey)) > STILL:
+            c.grey, c.still_since = grey, self.mono()
+        mark = hashlib.sha256(c.grey).hexdigest()[:12] + ("" if self.mono() - c.still_since >= FROZEN else f" {c.preview_no}")
+        c.look = {"no": c.preview_no, "mean": max(sum(grey) / len(grey), max(grey) / 4), "hash": mark}
 
     def photo_room(self, n):
         """Called before the picture is received, so nobody can fill the disk or the queue."""
         with self.lock:
+            if self.cameras[n].paused:
+                raise Refuse(409, "Photos work while you are sending")
             if self.cameras[n].sending_photo:
                 raise Refuse(429, "The last photo is still being sent")
             if len(self.photos) >= MAX_WAITING or sum(p["n"] == n for p in self.photos) >= MAX_WAITING_EACH:
@@ -594,7 +922,7 @@ class Desk:
         r.update(state="accepted", n=n)
         self.keys[n] = r["key"]
         self.cameras[n] = Camera(n, r["name"], r)
-        self.cameras[n].operator = r["name"]
+        self.cameras[n].operator, self.cameras[n].version = r["name"], r["program"]
         self.changed.set()
 
     def answer_request(self, code, accept, tag="party"):
@@ -638,7 +966,7 @@ class Desk:
         self.changed.set()
         self.cameras[n] = Camera(n)
         self.book.end(c.guest, "gone", message, self.clock())
-        self.off(f"{c.label} {how}", feed=c.feed)
+        self.drop(c.feed, f"{c.label} {how}")
         self.unplan(c.feed)
         for p in [p for p in self.photos if p["n"] == n]:
             self.photos.remove(p)
@@ -697,6 +1025,7 @@ class Desk:
                 for c in filter(None, map(self.camera_of, feeds)):           # by hand also the room's own name of a ticket the owner made
                     names[c.feed] = shown.get(c.feed) or self.words(c.feed) or ("" if c.guest else c.instance)
                 self.take_wall(feeds, {**names, **({"obs": caption} if caption else {})})
+                self.unhide(feeds)
                 self.wall = feeds
                 if left_out:
                     self.say(", ".join(map(self.name, left_out)) + " is not on the wall: no picture", alert=True)
@@ -709,7 +1038,9 @@ class Desk:
             if caption is None:                      # by schedule: only words the director or the owner wrote
                 caption = next((e["caption"] for e in self.entries() if e["feed"] == feed), None) or self.words(feed)
             caption = clean(caption, 60)
-            if on == [feed]:
+            if by is None:
+                self.unhide([feed])
+            if on == [feed] and not self.by_auto():
                 self.air({**before, "caption": caption, **({"by": by, "until": until} if by is not None else {})})
             else:                                    # from the wall back to one: this camera simply goes on
                 since = next((e["since"] for e in self.entries() if e["feed"] == feed), int(self.clock()))
@@ -719,11 +1050,25 @@ class Desk:
                 self.next = None
             self.save()
 
+    def unhide(self, feeds):
+        """Taken by hand: the director wants to see it after all. For the automatic it still needs a new approval."""
+        for c in filter(None, map(self.camera_of, feeds)):
+            c.hidden = False
+
+    def due(self, feed):
+        """The schedule may open it."""
+        c = self.camera_of(feed)
+        return self.ready(feed) and not (c and (c.hidden or "shut" not in self.can))
+
     def why_not(self, feed):
         """Why this feed cannot go on air now, or None."""
         camera = self.camera_of(feed)
         if camera and not camera.enabled:
             return f"Ticket {camera.n} is switched off"
+        if camera and camera.paused:
+            return f"{self.name(feed)} was paused by its program"
+        if camera and "shut" not in self.can:
+            return "The radio screen is too old, or not started yet: it could not hide a camera at once. Only OBS can go on it"
         if not self.ready(feed):
             return f"{self.name(feed)} is not sending a picture"
         if feed == "obs":                            # checked every few seconds while it is lined up
@@ -745,7 +1090,7 @@ class Desk:
         old = {e["feed"]: e for e in self.entries()}
         entries = [{"feed": f, "since": old[f]["since"] if f in old else int(self.clock()),
                     "caption": clean((captions or {}).get(f) or (old[f]["caption"] if f in old else self.words(f)), 60)} for f in feeds]
-        if feeds == self.feeds() and by is None:
+        if feeds == self.feeds() and by is None and not self.by_auto():
             by, until = self.live["by"], self.live["until"]
         fresh = {"by": by, "until": until, "wall": [], "focus": self.live and self.live["focus"], "without": []}
         self.air(self.with_feeds(fresh, entries))
@@ -795,7 +1140,9 @@ class Desk:
 
     def recaption(self, feed, caption):
         with self.lock:
-            if self.known_feed(feed) in self.feeds():
+            if self.known_feed(feed) in self.feeds() and self.by_auto():
+                self.direct()                        # it takes the words from the camera
+            elif feed in self.feeds():
                 self.air(self.with_feeds(self.live, [{**e, "caption": clean(caption, 60)} if e["feed"] == feed else e for e in self.entries()]))
                 self.save()
 
@@ -811,6 +1158,8 @@ class Desk:
         with self.lock:
             if feed is not None and feed not in self.feeds():
                 return
+            if feed is not None and self.by_auto():
+                return self.drop(feed, why)
             if feed is not None and self.live["wall"]:
                 try:
                     self.air({**self.with_feeds(self.live, [e for e in self.entries() if e["feed"] != feed]), "without": self.live["without"] + [feed]})
@@ -830,7 +1179,9 @@ class Desk:
         with self.lock:
             if self.known_feed(feed) not in self.feeds():
                 raise Refuse(409, f"{self.name(feed)} is not on air")
-            self.off(feed=feed)
+            if self.by_auto():                       # else it would soon bring this one back
+                return self.order({"do": "hide", "n": self.camera_of(feed).n})
+            self.drop(feed)
             self.not_next(feed)
             self.save()
 
@@ -861,6 +1212,9 @@ class Desk:
                 self.say(f"Camera {n} " + ("may use AI on the host" if c.ai else "may no longer use AI on the host"))
             if body.get("tag") in ("party", "concert"):
                 c.tag = body["tag"]
+            if isinstance(body.get("counts"), bool) and body["counts"] != c.counts:
+                c.counts = body["counts"]
+                self.say(f"The passengers of camera {n} are " + ("counted again" if c.counts else "left out of the sum"))
             if "caption" in body:
                 c.caption = clean(body["caption"], 60)
                 self.recaption(c.feed, c.caption)
@@ -869,8 +1223,8 @@ class Desk:
                 self.changed.set()
                 self.say(f"Ticket {n} switched " + ("back on" if c.enabled else "off"))
                 if not c.enabled:
-                    c.good_at, c.preview, c.checked = -1e9, b"", False
-                    self.off("ticket switched off", feed=c.feed)
+                    c.good_at, c.preview, c.checked, c.ride, c.grey, c.look = -1e9, b"", False, "", b"", None
+                    self.drop(c.feed, "ticket switched off", hide=True)
                     self.not_next(c.feed)
             self.save()
 
@@ -966,7 +1320,7 @@ class Desk:
 
     def keep_open(self):
         with self.lock:
-            if self.live and self.live["by"] is not None:
+            if self.live and self.live["by"] is not None and not self.by_auto():
                 self.live.update(by=None, until=None)
                 self.say("The schedule will not close this")
                 self.save()
@@ -974,12 +1328,16 @@ class Desk:
     # ---- the clock
 
     def tick(self):
-        """Four times a second: closes what is lost or finished, opens what is due."""
+        """Four times a second: closes what is lost or finished, opens what is due, and lets the automatic director decide."""
         with self.lock:
             now = self.now()
             if self.book.tidy(self.clock()):
                 self.save()
             self.read_notes()
+            self.direct()
+            if "shut" not in self.can and not self.by_auto():          # the screen was exchanged for an older one
+                for feed in filter(self.camera_of, self.feeds()):
+                    self.off("the radio screen could not hide it at once", alert=True, feed=feed)
             why = self.trouble()
             if why:
                 by = self.live["by"]
@@ -1005,8 +1363,8 @@ class Desk:
                     e["status"] = "missed"
                     self.say(f"Schedule for {e['stop']}: {', '.join(map(self.name, [e['feed'], *e['more']]))} not there", alert=True)
                     self.save()
-                elif now >= e["retry"] and any(self.ready(f) for f in [e["feed"], *e["more"]]):
-                    here = [f for f in [e["feed"], *e["more"]] if self.ready(f)]
+                elif now >= e["retry"] and any(self.due(f) for f in [e["feed"], *e["more"]]):
+                    here = [f for f in [e["feed"], *e["more"]] if self.due(f)]
                     if len(here) > 1:                # who is late joins the wall later, see below
                         self.take_wall(here, {e["feed"]: e["caption"]}, by=e["id"], until=end)
                     else:
@@ -1023,7 +1381,7 @@ class Desk:
         if not e or not e["more"]:
             return
         planned, on = [e["feed"], *e["more"]], self.feeds()
-        feeds = [f for f in planned if f in on or self.ready(f) and f not in self.live["without"]]
+        feeds = [f for f in planned if f in on or self.due(f) and f not in self.live["without"]]
         if set(feeds) > set(on):
             without = self.live["without"]
             self.take_wall(feeds, {e["feed"]: e["caption"]}, by=e["id"], until=self.live["until"])
@@ -1031,7 +1389,10 @@ class Desk:
             self.save()
 
     def trouble(self):
-        """Why everything must go off air, or None. On a wall that is when all are lost; one that is lost leaves the others alone."""
+        """Why everything must go off air, or None. On a wall that is when all are lost; one that is lost leaves the others alone.
+        The automatic director looks after its own."""
+        if self.by_auto():
+            return None
         bad = {e["feed"]: self.lost(e) for e in self.entries()}
         if bad and all(why and age >= LOST_AFTER for age, why in bad.values()):
             return next(iter(bad.values()))[1]
@@ -1076,21 +1437,31 @@ class Desk:
         return note if note and note["at"] >= entry["since"] else None
 
     def screen(self):
-        """What radio-screen says about itself in status.json: {"window","max","wall": {feed: state}}, or None if it is not running."""
+        """What radio-screen says about itself in status.json: {"window","max","wall": {feed: state},"lead","age"}, or None if it is not
+        running. Read again only when the file has changed."""
         path = os.path.join(self.run, "status.json")
         try:
-            if time.time() - os.stat(path).st_mtime >= 20:
-                return None
+            stat = os.stat(path)
+            if (stat.st_mtime_ns, stat.st_size) != self.status[0]:
+                self.status = (stat.st_mtime_ns, stat.st_size), self.read_screen(path)
         except OSError:
             return None
+        age = time.time() - stat.st_mtime
+        return {**self.status[1], "age": age} if age < 20 else None
+
+    def read_screen(self, path):
         try:
             with open(path, encoding="utf-8") as f:
                 d = json.loads(f.read(65536))
-            states = ("live", "reconnecting", "starting", "lost", "left_out")
-            return {"window": clean(d.get("window"), 20), "max": int(number(d.get("wall_max"), 1, WALL, WALL)),
-                    "wall": {w["feed"]: w["state"] for w in d.get("wall") or [] if w["state"] in states and self.is_feed(w["feed"])}}
+            states = ("live", "reconnecting", "starting", "lost", "left_out", "shutting", "shut")
+            out = {"window": clean(d.get("window"), 20), "max": int(number(d.get("wall_max"), 1, WALL, WALL)), "lead": number(d.get("lead"), 0, 30, None),
+                   "scene_until": number(d.get("scene_until"), 0, 1e10, 0),          # screen time; a screen that does not say it plays its scenes on time
+                   "wall": {w["feed"]: w["state"] for w in d.get("wall") or [] if w["state"] in states and self.is_feed(w["feed"])}}
+            can = d.get("can")                       # an older screen says nothing: then HIDE closes the whole wall, as that one needs it
+            self.can = [x for x in ("shut", "train") if isinstance(can, list) and x in can]
+            return out
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            return {"window": "", "max": WALL, "wall": {}}           # it runs, but does not say more
+            return {"window": "", "max": WALL, "wall": {}, "lead": None}             # it runs, but does not say more
 
     def wants_obs(self):
         """OBS is lined up and not on air yet: look now and then whether its stream is there and small enough."""
@@ -1110,7 +1481,7 @@ class Desk:
                                        [self.cameras[n].label for n in self.keys])
             requests = [{**{k: r[k] for k in ("code", "name", "place", "note", "program")}, "age": max(0, int(self.clock() - r["at"])),
                          "twin": same[self.alike(r["name"])] > 1} for r in reversed(self.book.waiting())]
-            on_air, obs, screen = None, self.notes.get("obs"), self.screen()
+            on_air, obs, screen, rides = None, self.notes.get("obs"), self.screen(), self.rides()
             if self.live:
                 parts = []
                 for e in self.entries():
@@ -1125,7 +1496,10 @@ class Desk:
                           "closes_in": self.live["until"] and max(0, int(self.live["until"] - now)),
                           "warning": " ".join(f"{p['name']}: {p['warning'].rstrip('.')}." for p in bad) + (" The others stay." if bad and len(bad) < len(parts) else "")
                           if wall else bad[0]["warning"] + (f" Goes off air by itself at {LOST_AFTER} s." if self.live["feed"] != "obs" else "") if bad else ""}
+            told, tally = self.told["cameras"], self.told["tally"]
             cameras = [{
+                "id": self.board_id(c.n), "approved": self.approved(c), "previewed": self.looked(c), "hidden": c.hidden, "coming": tally.get(c.feed) == "next",
+                "seconds": told.get(c.feed, {}).get("seconds", 0), "midnights": told.get(c.feed, {}).get("midnights", 0), "trouble": "shut" in self.can and told.get(c.feed, {}).get("trouble") or "",
                 "n": c.n, "feed": c.feed, "label": c.label, "tag": c.tag,
                 "guest": c.guest and {k: c.guest[k] for k in ("code", "name", "place", "note")}, "enabled": c.enabled, "instance": c.instance,
                 "operator": c.operator, "version": c.version, "caption": c.caption, "message": c.message,
@@ -1134,13 +1508,19 @@ class Desk:
                 "seen": int(m - c.beat_at) if m - c.beat_at < 1e8 else None,
                 "preview": c.preview_no if c.preview and m - c.preview_at < (90 if c.checked else 30) else 0,
                 "ai": self.ai and c.guest and {"on": c.ai, "spent": self.ai.spent(c.guest["key"])},
+                "paused": c.paused, "private": c.private,
+                "aboard": c.aboard if c.ride and not c.paused and m - c.aboard_at < RIDE_GONE else None, "counts": c.counts,
                 "checked": c.checked, "shared": len(c.addresses) > 1} for c in (self.cameras[n] for n in sorted(self.keys))]
-            return {"now": now, "on_air": on_air, "next": self.next, "wall": self.wall, "cameras": cameras,
+            left, waiting = lambda at: max(1, int(at - now - self.auto["lead"])) if at else 0, [c for c in cameras if c["ready"] and not c["approved"] and not c["hidden"]]
+            return {"auto": {"on": self.auto["auto"], "line": self.headline(), "hold": left(self.auto["hold"]), "rest": left(self.auto["rest"]),
+                             "manual": bool(self.live) and not self.by_auto(), "waiting": len(waiting), "shut": "shut" in self.can},
+                    "now": now, "on_air": on_air, "next": self.next, "wall": self.wall, "cameras": cameras,
                     "requests": requests, "door": self.book.open, "free": CAMERAS - len(self.keys), "video": self.video_ok is not False,
                     "ai": self.ai and {**self.ai.state(), "stopped": self.ai_stopped},
                     "obs": obs and {"state": obs["state"], "reason": obs["reason"],
                                     "age": max(0, int(time.time() - obs["at"]))},
                     "photos": self.photos, "gain": self.gain, "schedule": self.schedule, "screen": bool(screen),
+                    "passengers": {"aboard": sum(rides.values()), "instances": sum(n > 0 for n in rides.values()), "peak": self.peak},
                     "wall_max": screen["max"] if screen else WALL,
                     "midnight": stop and {"name": stop["name"], "in": max(0, math.ceil(stop["at"] - now)),
                                           "index": self.stops.index(stop) + 1, "of": len(self.stops)},
@@ -1151,6 +1531,22 @@ class Desk:
         """Names that look the same to a hurried reader."""
         plain = unicodedata.normalize("NFKD", name).casefold().translate(str.maketrans("0135", "oies"))
         return "".join(c for c in plain if c.isalnum()).replace("l", "i") or name
+
+
+NOTHING_TOLD = {"tally": {}, "messages": {}, "cameras": {}}
+
+
+def only_approvals(auto, hidden):
+    """After a fault: a new memory with only who is approved and what they have had so far, as far as that can be read."""
+    new = autodirector.fresh()
+    try:
+        new["auto"] = auto["auto"] is not False
+        for feed, r in auto["cams"].items():
+            new["cams"][feed] = {**autodirector.newcomer(str(r["id"])), "board": r["board"] is True and feed not in hidden,
+                                 "time": number(r["time"], 0, 1e6), "big": int(number(r["big"], 0, 99)), "prints": int(number(r["prints"], 0, 99))}
+    except (KeyError, TypeError, AttributeError, ValueError):
+        pass
+    return new
 
 
 # ------------------------------------------------------------------------- web
@@ -1425,16 +1821,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return "image/jpeg", camera.preview
             raise Refuse(404, "Not found")
         if method != "POST" or what not in ("take", "off", "next", "wall", "focus", "caption", "camera", "gain", "photo_decide", "schedule", "keep",
-                                            "request", "door", "throw_out", "ai_stop"):
+                                            "request", "door", "throw_out", "ai_stop", "auto"):
             raise Refuse(404, "Not found")
         d = self.json()
+        if what == "auto":
+            said = desk.order(d)
+            return {**desk.state(), "said": said}
         if what == "take":
             if "seen" not in d or not isinstance(d.get("caption"), str):
                 raise Refuse(400, "Bad request")
             desk.take(d.get("feed"), d["caption"], seen=d["seen"])
         elif what == "off":
             if d.get("feed") is None:
-                desk.off()
+                desk.off_air()
             else:
                 desk.take_out(d["feed"])
         elif what == "wall":
@@ -1477,7 +1876,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 raise Refuse(405, "Wrong method")
             if not limits.allow("join", self.address(48)):
                 raise Refuse(429, "Too many tries, wait a minute")
-            return desk.join(self.json(JOIN_LIMIT), self.address(48))
+            d = self.json(JOIN_LIMIT)
+            try:
+                check_version(clean(d.get("program"), 20))
+            except Refuse as e:                      # the published beta 1 shows our sentence for a 400 only, for a 426 just the number
+                raise Refuse(400, e.text) from None
+            return desk.join(d, self.address(48))
         if method not in ("GET", "DELETE"):
             raise Refuse(405, "Wrong method")
         if not limits.allow("join", self.address(48), cost=0):
@@ -1496,9 +1900,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         desk, n = self.server.desk, self.allowed("ticket")
         if not self.server.limits.allow(what, n):
             raise Refuse(429, "Too often")
+        if what != "hello":                          # also after a restart: the version it gave last time was kept
+            check_version(self.camera.version)
         if what == "photo":
             return self.photo(desk, n)
         got = self.body(PREVIEW_LIMIT) if what == "preview" else self.json()
+        if what == "hello":
+            check_version(clean(got.get("version"), 20))
         with desk.lock:
             self.still_there()
             return desk.beat(n, got, self.who) if what == "beat" else getattr(desk, what)(n, got)
@@ -1556,8 +1964,18 @@ def load_keys(path):
 
 def load_stops(path):
     with open(path, encoding="utf-8") as f:
-        return sorted(({"name": s["name"], "at": calendar.timegm(time.strptime(s["utc"], "%Y-%m-%dT%H:%M:%SZ"))}
+        return sorted(({"name": s["name"], "at": calendar.timegm(time.strptime(s["utc"], "%Y-%m-%dT%H:%M:%SZ")), "big": s.get("big") is True}
                        for s in json.load(f)), key=lambda s: s["at"])
+
+
+def load_scenes(path):
+    """When a scene is in the picture, in screen time: [(from, to)]. The file is a list of ["2026-12-31T12:00:00Z", seconds]. Without it visits wait for nothing."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return sorted((at, at + seconds) for at, seconds in ((calendar.timegm(time.strptime(g[0], "%Y-%m-%dT%H:%M:%SZ")), float(g[1])) for g in json.load(f)))
+    except (OSError, ValueError, TypeError, IndexError) as e:
+        log(f"scenes.json cannot be used ({type(e).__name__}): camera visits do not wait for the scenes")
+        return []
 
 
 def main():
@@ -1588,7 +2006,9 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: stopping.set())
     signal.signal(signal.SIGINT, lambda *_: stopping.set())
     desk = Desk(a.run, keys, stops, offset=a.clock_offset, data=site.data, schedule=site.schedule,
-                rtsp=f"rtsp://{site.host}:{site.rtsp_port}")
+                rtsp=f"rtsp://{site.host}:{site.rtsp_port}", form=site.form, scenes=load_scenes(os.path.join(HERE, "scenes.json")))
+    if not any(s["big"] for s in stops):
+        log("stops.json does not say which midnights are big: the automatic director treats all as small ones")
     ai_key = ai_host.key_of(site.data, log)
     if ai_key:
         desk.ai = ai_host.Host(site.data, ai_key, site.ai_limit_total, site.ai_limit_guest, site.ai_from, site.ai_until, site.ai_price_in,
@@ -1605,6 +2025,7 @@ def main():
     while not stopping.wait(0.25):
         try:
             desk.tick()
+            desk.count()
             server.close_old()
             if time.monotonic() - minute > 60:
                 minute = time.monotonic()

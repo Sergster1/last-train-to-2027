@@ -22,6 +22,10 @@ obs_stream = test
 #   camera, name of the stop in stops.json, seconds before, minutes on air. For a party wall: cam/1+cam/2+cam/3 Eastern 75 6
 schedule = cam/1 Eastern 75 6
 
+# How the automatic director shows the cameras: wall (up to four at once) or train (three carriages, one changes at a time).
+# train works only when the radio's screen says that it can; until then it stays wall.
+form = wall
+
 # Optional: AI cameraman for guests you trust, paid by you. It exists only after `python3 make_keys.py --ai-key`, and each
 # guest must be switched on by you on the page. Amounts in dollars, times in UTC. Outside the time window nothing is spent.
 ai_limit_total = 200

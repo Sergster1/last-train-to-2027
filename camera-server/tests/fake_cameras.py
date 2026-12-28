@@ -51,9 +51,10 @@ def ask(method, path, body=None, auth="", ip="127.0.0.1"):
 
 def camera(n, key, instance, operator, db, fps):
     ticket, i, asked, shots = f"Ticket {n}-{key}", 0, None, [picture(n, 320, 180, at=i) for i in range(3)]
-    ask("POST", "api/hello", {"instance": instance, "operator": operator, "version": "0.1"}, ticket)
+    ask("POST", "api/hello", {"instance": instance, "operator": operator, "version": "1.0.0-beta.2"}, ticket)
     while True:
-        code, d = ask("POST", "api/beat", {"state": "sending" if fps else "idle", "fps": fps, "kbps": 2950, "audio_db": db + i % 5, "music_warning": n == 4}, ticket)
+        code, d = ask("POST", "api/beat", {"state": "sending" if fps else "idle", "fps": fps, "kbps": 2950, "audio_db": db + i % 5, "music_warning": n == 4,
+                                                 **({"pause": True} if n == 5 else {"place": "invite+"} if n == 1 else {}), **({"aboard": n * 7 % 41, "ride": f"{n % 9:016x}"} if n != 3 else {})}, ticket)
         if code == 401:
             return print("camera", n, "is out")
         if fps and i % 2 == 0 and d.get("preview"):
@@ -80,9 +81,9 @@ def main():
     pretend_mediamtx.Pretend(PORT + 1, keys["api"])
     run = os.path.join(root, "run")
     os.makedirs(run)
-    server = subprocess.Popen([sys.executable, "-c", "import functools, sys; sys.path.insert(0, sys.argv.pop(1)); port = int(sys.argv.pop(1)); import ai_host, cameras; "
+    server = subprocess.Popen([sys.executable, "-c", "import functools, sys; sys.path[:0] = [sys.argv.pop(1), sys.argv.pop(1)]; port = int(sys.argv.pop(1)); import ai_host, cameras, pretend_server; pretend_server.install(); "
                                "ai_host.Host = functools.partial(ai_host.Host, api=('127.0.0.1', port), tls=False); cameras.main()",
-                               TOP, str(api.server_address[1]), "--run", run, "--config", os.path.join(root, "site.conf")])
+                               TOP, HERE, str(api.server_address[1]), "--run", run, "--config", os.path.join(root, "site.conf")])
     time.sleep(1.5)
     for room in ROOMS:
         threading.Thread(target=camera, args=(room[0], keys["cameras"][room[0] - 1]["key"], *room[1:]), daemon=True).start()
@@ -91,7 +92,7 @@ def main():
         for i in range(GUESTS + 6):
             name, place, note = PEOPLE[i]
             key = secrets.token_hex(32)
-            _, d = ask("POST", "join", {"key_sha256": hashlib.sha256(key.encode()).hexdigest(), "name": name, "place": place, "note": note, "program": "0.2"}, ip=f"192.0.2.{i}")
+            _, d = ask("POST", "join", {"key_sha256": hashlib.sha256(key.encode()).hexdigest(), "name": name, "place": place, "note": note, "program": "1.0.0-beta.2"}, ip=f"192.0.2.{i}")
             if i < GUESTS:
                 ask("POST", "api/request", {"code": d["code"], "accept": True, "tag": "concert" if "oncert" in place or i % 4 == 0 else "party"}, director)
                 code, d = ask("GET", "join/" + d["code"], auth="Guest " + key, ip=f"192.0.2.{i}")
@@ -101,11 +102,12 @@ def main():
         while server.poll() is None:                 # a pretend radio-screen: opens a camera after 3 s, has room for three
             with open(os.path.join(run, "live.json"), encoding="utf-8") as f:
                 d = json.load(f)
-            wall = [w["feed"] for w in d.get("wall") or [d] if w]
+            wall = [w["feed"] for w in d.get("wall") or [d] if w.get("feed")]
             since = {w: since.get(w, time.time()) for w in wall}
             state = {w: "left_out" if i > 2 else "live" if time.time() - since[w] > 3 else "starting" for i, w in enumerate(wall)}
             with open(os.path.join(run, "status.json"), "w") as f:
-                json.dump({"window": "Live" if wall else "Scenery", "wall_max": 3, "wall": [{"feed": w, "state": state[w]} for w in wall]}, f)
+                json.dump({"window": "Live" if wall else "Scenery", "wall_max": 3, "can": ["shut"], "lead": 5.7,
+                           "wall": [{"feed": w, "state": state[w]} for w in wall] + [{"feed": w, "state": "shut"} for w in d.get("shut", [])]}, f)
             time.sleep(1)
     finally:
         server.terminate()

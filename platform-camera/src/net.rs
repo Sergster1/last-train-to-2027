@@ -3,7 +3,7 @@ use crate::clock::{SECOND, now};
 use crate::config::{Ticket, name};
 use crate::join::{self, Answer, Identity, Join};
 use crate::shared::{Hello, Sending, Server, Shared, Source, Tally};
-use crate::{VERSION, gpu, logln, logx};
+use crate::{VERSION, gpu, logln, logx, passengers};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -74,12 +74,21 @@ pub fn parse_hello(v: &Value) -> Option<Hello> {
     (crate::relay::split(&h.rtsp).is_some() && !h.user.is_empty() && h.user.chars().all(|c| c.is_ascii_alphanumeric())).then_some(h)
 }
 
+/// What the server says about counting passengers, in every answer: its key changes when it restarts. None from a server that is too old for us.
+pub fn parse_radio(v: &Value) -> Option<(String, String)> {
+    let text = |k| v["passengers"][k].as_str().filter(|s| (1..=100).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic())).map(str::to_string);
+    Some((text("key")?, text("host")?))
+}
+
 pub fn parse_tally(s: &str) -> Tally {
     match s { "live" => Tally::Live, "next" => Tally::Next, "ready" => Tally::Ready, _ => Tally::Off }
 }
 
-fn code_state(c: u16) -> Option<Server> {
-    match c { 200..=299 => None, 401 => Some(Server::BadTicket), 403 => Some(Server::SwitchedOff), c => Some(Server::Away(format!("it answered {c}"))) }
+const OLD_SERVER: &str = "This server is older than your program. Please ask the host to update it.";
+
+fn code_state(c: u16, v: &Value) -> Option<Server> {
+    let said = || join::sentence(v["error"].as_str().unwrap_or(""));
+    match c { 200..=299 => None, 426 => Some(Server::Old(Some(said()).filter(|m| !m.is_empty()).unwrap_or("This program is too old. Please download the new one.".into()))), 401 => Some(Server::BadTicket), 403 => Some(Server::SwitchedOff), c => Some(Server::Away(format!("it answered {c}"))) }
 }
 
 /// One question about joining. `Guest KEY` proves who we are; the key itself goes to this server only.
@@ -178,6 +187,7 @@ pub fn run(s: Arc<Shared>) {
     let mut fails = 0u32;
     let mut next = 0i64;
     let mut wait = 0i64;
+    let mut told = false; // that the camera is paused
     while !s.stopping() {
         std::thread::sleep(Duration::from_millis(50));
         let (ticket, me) = {
@@ -185,10 +195,10 @@ pub fn run(s: Arc<Shared>) {
             let t = g.me.ticket();
             (t.clone(), t.map(|t| (t.full(), name(&g.instance, 40), name(&g.operator, 24))))
         };
-        if s.server().is_empty() { let mut st = s.st(); st.server = Server::Nowhere; st.hello = None; known = None; continue; }
+        if s.server().is_empty() { let mut st = s.st(); st.server = Server::Nowhere; st.hello = None; st.radio = None; known = None; continue; }
         if seen.0 != me { seen = (me.clone(), now()); next = 0; }
         let (Some(t), Some(me)) = (ticket, me) else {
-            { let mut st = s.st(); st.server = Server::Outside; st.hello = None; st.host_ai = false; }
+            { let mut st = s.st(); st.server = Server::Outside; st.hello = None; st.radio = None; st.host_ai = false; }
             known = None;
             let seen_code = s.settings().me.code.clone();
             let w = {
@@ -202,6 +212,9 @@ pub fn run(s: Arc<Shared>) {
         if std::mem::take(&mut s.wish().leave) { leave(&a, &s); continue; }
         { let mut st = s.st(); if st.join != Join::Accepted { st.join = Join::Accepted; } }
         logx::add_secret(&t.key);
+        // A stop or a pause is told at once.
+        let paused = { let st = s.st(); st.stopped || s.wants() && st.may() != Some(true) };
+        if paused != told { (told, next) = (paused, 0); }
         if now() < next { continue; }
 
         if known.as_ref() != Some(&me) {
@@ -209,21 +222,23 @@ pub fn run(s: Arc<Shared>) {
             { let mut st = s.st(); if !matches!(st.server, Server::Ok | Server::Away(_)) { st.server = Server::Trying; } }
             let r = post(&a, &s, &t, "hello", &json!({"instance": me.1, "operator": me.2, "version": VERSION}));
             let (state, wait) = match r {
-                Ok((c, v)) => match (code_state(c), parse_hello(&v)) {
-                    (None, Some(h)) => {
+                Ok((c, v)) => match (code_state(c, &v), parse_hello(&v), parse_radio(&v)) {
+                    (None, Some(h), Some(r)) => {
                         logln!("server reached, camera {}", h.n);
-                        s.st().hello = Some(h);
+                        { let mut st = s.st(); st.hello = Some(h); st.radio = Some(r); }
                         known = Some(me);
                         photo = None;
                         fails = 0;
                         (Server::Ok, 0)
                     }
-                    (None, None) => (Server::Away("its answer made no sense".into()), 10),
-                    (Some(x), _) => (x, 10),
+                    (None, Some(_), None) => (Server::Old(OLD_SERVER.into()), 30),
+                    (None, None, _) => (Server::Away("its answer made no sense".into()), 10),
+                    (Some(x), ..) => (x, 10),
                 },
                 Err(e) => { fails += 1; logln!("hello failed: {e}"); (Server::Away("no connection".into()), (2 * fails as i64).min(10)) }
             };
             let wait = if state == Server::BadTicket { stranger(&a, &s) } else { wait };
+            if let Server::Old(e) = &state { logln!("server: {e}"); }
             if state == Server::SwitchedOff { s.halt("The director switched your camera off."); }
             s.st().server = state;
             next = now() + wait * SECOND;
@@ -231,15 +246,19 @@ pub fn run(s: Arc<Shared>) {
         }
 
         next = now() + 2 * SECOND;
-        let sound = s.settings().sound;
+        let (sound, count) = { let g = s.settings(); (g.sound, g.passengers) };
         let body = {
             let st = s.st();
-            let good = st.sending == Sending::On;
+            let good = st.sending == Sending::On && s.sends();
             let blind = good && now() - st.pic_at > 3 * SECOND;
-            json!({
-                "state": if blind || matches!(st.sending, Sending::Retry { .. }) { "error" } else if good || st.sending == Sending::Starting { "sending" } else { "idle" },
+            let mut b = json!({
+                "state": if paused { "idle" } else if blind || matches!(st.sending, Sending::Retry { .. }) { "error" } else if good || st.sending == Sending::Starting { "sending" } else { "idle" },
                 "fps": if blind || !good { 0.0 } else { (st.sent_fps as f64 * 10.0).round() / 10.0 }, "kbps": st.kbps, "audio_db": if sound { (st.db as f64 * 10.0).round() / 10.0 } else { -90.0 }, "music_warning": sound && st.music,
-            })
+            });
+            passengers::tell(&st, count, &mut b);
+            // Why it is paused is not told. The kind of instance only while its picture is sent, so that the director can hide it.
+            if paused { b["pause"] = json!(true); } else if s.sends() { b["place"] = json!(st.place.word()); }
+            b
         };
         match post(&a, &s, &t, "beat", &body) {
             Ok((c, v)) if (200..300).contains(&c) => {
@@ -249,6 +268,7 @@ pub fn run(s: Arc<Shared>) {
                     let mut st = s.st();
                     st.server = Server::Ok;
                     st.beat_at = now();
+                    match parse_radio(&v) { Some(r) => st.radio = Some(r), None => known = None } // None: an older server took over, hello tells
                     let tally = parse_tally(v["tally"].as_str().unwrap_or(""));
                     if tally != st.tally { logln!("tally {tally:?}"); }
                     st.tally = tally;
@@ -265,11 +285,11 @@ pub fn run(s: Arc<Shared>) {
                 if ask { s.take_photo(true); }
             }
             Ok((429, _)) => next = now() + 6 * SECOND,
-            Ok((c, _)) => {
+            Ok((c, v)) => {
                 known = None; // 404 and the like: say hello again
                 next = now() + 4 * SECOND;
                 logln!("beat answered {c}");
-                if let Some(x) = code_state(c) {
+                if let Some(x) = code_state(c, &v) {
                     if x == Server::SwitchedOff { s.halt("The director switched your camera off."); }
                     if x == Server::BadTicket { next = now() + stranger(&a, &s) * SECOND; }
                     s.st().server = x;
@@ -296,7 +316,7 @@ pub fn uploads(s: Arc<Shared>) {
     while !s.stopping() {
         std::thread::sleep(Duration::from_millis(100));
         let Some(t) = s.settings().me.ticket() else { continue };
-        if !s.wants() {
+        if !s.sends() {
             s.photos.lock().unwrap_or_else(|e| e.into_inner()).clear();
             continue;
         }
@@ -304,6 +324,7 @@ pub fn uploads(s: Arc<Shared>) {
         if let Some((nv12, caption)) = job {
             let (w, h, rgb) = gpu::rgb(&nv12, 1);
             let j = gpu::jpeg(&rgb, w, h, 92);
+            if !s.sends() { continue; }
             let r = put(&a, &s, &t, &format!("photo?caption={}", percent(&caption)), &j);
             logln!("photo {} kB: {r:?}", j.len() / 1000);
             s.st().photo_note = Some((match r {
@@ -315,10 +336,10 @@ pub fn uploads(s: Arc<Shared>) {
         }
         if now() >= next && s.st().server == Server::Ok && s.st().source != Source::None && !s.st().no_preview {
             next = now() + 4 * SECOND;
-            if let Some(f) = s.latest(4) {
+            if let Some(f) = s.leaving(4) {
                 let (w, h, rgb) = gpu::rgb(&f.nv12, 4);
                 let j = [80, 60, 40, 20].iter().map(|q| gpu::jpeg(&rgb, w, h, *q)).find(|j| j.len() <= 40_000);
-                if let Some(j) = j { if let Ok((429, _)) = put(&a, &s, &t, "preview", &j) { next += 6 * SECOND; } }
+                if let Some(j) = j.filter(|_| s.sends()) { if let Ok((429, _)) = put(&a, &s, &t, "preview", &j) { next += 6 * SECOND; } }
             }
         }
     }
@@ -347,6 +368,10 @@ mod tests {
         assert!(parse_hello(&json!({"n":3,"rtsp":"file:///c:/x","user":"cam3"})).is_none());
         assert!(parse_hello(&json!({"n":3,"rtsp":"rtsp://a/b","user":"cam3@evil"})).is_none());
         assert!(parse_hello(&Value::Null).is_none());
+        assert!(parse_radio(&v).is_none(), "an older server");
+        assert!(matches!(code_state(426, &json!({"error": "Please download the new one"})), Some(Server::Old(m)) if m == "Please download the new one."));
+        assert!(parse_radio(&json!({"passengers":{"key":"ab","host":"radio.example.org"}})).is_some());
+        for bad in [json!(null), json!(["ab", "x"]), json!({"key":"ab"}), json!({"key":"ab","host":""}), json!({"key":7,"host":"x"}), json!({"key":"a\nb","host":"x"})] { assert!(parse_radio(&json!({"passengers": bad})).is_none()); }
         assert_eq!(parse_tally("live"), Tally::Live);
         assert_eq!(parse_tally("??"), Tally::Off);
         assert_eq!(percent("Rooftop 03 夜"), "Rooftop%2003%20%E5%A4%9C");

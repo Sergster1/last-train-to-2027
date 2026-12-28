@@ -11,7 +11,7 @@ import time
 import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-WORDS = {"host": "", "obs_stream": "test", "schedule": ""}
+WORDS = {"host": "", "obs_stream": "test", "schedule": "", "form": "wall"}
 PORTS = {"rtsp_port": 554, "page_port": 18770, "api_port": 9997, "rtmp_port": 1935}
 PATHS = {"data": ".", "publish_key_file": "publish_key"}
 MONEY = {"ai_limit_total": "200", "ai_limit_guest": "15", "ai_price_in": "0.10", "ai_price_out": "0.50"}
@@ -55,6 +55,8 @@ def read(path=None):
         raise SystemExit(f"{path}: host must be the name of your server, like camera.example.org")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", s.obs_stream):
         raise SystemExit(f"{path}: obs_stream may only have letters, digits, - and _")
+    if s.form not in ("wall", "train"):
+        raise SystemExit(f"{path}: form must be wall or train")
     for name in PORTS:
         if not re.fullmatch(r"\d{1,5}", str(getattr(s, name))) or not 0 < int(getattr(s, name)) < 65536:
             raise SystemExit(f"{path}: {name} must be a port number")

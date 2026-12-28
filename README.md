@@ -8,7 +8,7 @@ It draws 1280x720 at 30 frames per second on the processor of a small server; no
 ## What it does
 - Now playing, a spectrum of the music, and a timetable of the midnights, each with its own landmark, fireworks and quiet sound
 - New posts of two 4chan threads cross the screen (can be switched off)
-- Live cameras from VRChat instances, with the sound of the party around midnight only
+- Live cameras from VRChat instances, with the sound of the party around midnight only (at the moment not with every part from here, see "Run your own")
 - One link that keeps working, for VRChat's video players on PC
 
 ## Parts
@@ -23,13 +23,23 @@ It draws 1280x720 at 30 frames per second on the processor of a small server; no
 | `docs/` | how cameras join, and the design with all sizes and timings | |
 
 ## Show your instance
-You need the program (download it under [Releases](https://github.com/Sergster1/last-train-to-2027/releases), or build it from `platform-camera/`) and the address
-of a screen that takes cameras.
+You need Windows 10 or 11, VRChat on PC, the program (download it under [Releases](https://github.com/Sergster1/last-train-to-2027/releases), or build it from
+`platform-camera/`) and the address of a screen that takes cameras.
+
+**The program is a test version (1.0.0-beta.2).** It has passed its own tests, but it has not been used in real VRChat instances yet. Please try it before New Year's Eve,
+not on it. If you have the first test version, please download the new one: the first does not stop in private instances, and a screen with the new camera server refuses it.
+
 1. Start the program, type a name, press "Ask to join". It shows a code such as `NEON-OWL-42`.
 2. Give the code to the owner, for example in the thread. The code is not a password.
 3. Once the owner accepts, press send. You are on the screen only when the owner puts you there, and the program tells you when you are.
 
 **Ask the people in your instance first.** They will be seen and, around midnight, heard.
+
+Good to know:
+- **Private instances stop the camera.** When you join an invite or invite+ instance, the program is made to stop by itself before a picture or sound from there is sent.
+  "Send anyway" is there for the case that everyone in it knows. Until this has been tried in real VRChat, please press STOP SENDING yourself before you go somewhere private.
+- **It counts passengers.** The program reads VRChat's own log on your PC and sends how many people are in your instance while the radio plays there, also when you do not film.
+  Only the number and a scrambled code of the instance are sent, never a name. COUNT under the preview switches it off.
 
 ## Run your own
 You need a Linux server (3 older cores and 2 GB of memory are enough for the screen), a domain with HTTPS, nginx with its RTMP module, FFmpeg and
@@ -39,6 +49,13 @@ You need a Linux server (3 older cores and 2 GB of memory are enough for the scr
    `radio_stream.py`, `radio` and `install-rtsp.sh`; `publish_key` is a file with a long random name that only you know.
 3. `./radio on`, `./radio off`, `./radio status`.
 4. Cameras: copy `camera-server/site.conf.example` to `site.conf`, fill it in and follow the comments in `install-cameras.sh`.
+
+**Cameras on your own screen have to wait a little.** `camera-server/` and `platform-camera/` are newer here than `screen/`. The new camera server shows a guest's camera only
+on a screen that can hide a single camera at once, and the screen in this repository cannot do that yet. So guests can join and you see their pictures on your page, but on the
+screen only your own OBS picture can be shown. The newer screen comes after New Year. The parts of
+[v1.0.0-beta.1](https://github.com/Sergster1/last-train-to-2027/tree/v1.0.0-beta.1) fit each other, but the camera program there does not stop in private instances.
+[docs/CAMERAS.md](docs/CAMERAS.md) still describes that first version; what the program and the server say to each other now is in
+[platform-camera/PROTOCOL.md](platform-camera/PROTOCOL.md).
 
 **Set `worker_processes 1;` in `nginx.conf`.** The RTMP module does not share a stream between workers, so with more than one,
 a viewer who connects at a busy moment can get nothing. Restart nginx afterwards; a reload is not enough.

@@ -2,7 +2,7 @@
 use crate::clock::{SECOND, now, sleep_until};
 use crate::encode::{self, Encoder, Target};
 use crate::shared::{Frame, Sending, Server, Shared};
-use crate::{RATE, ai, eye, gpu, logln, logx, net, oscio, picture, procs, sound, tray};
+use crate::{RATE, ai, eye, gpu, logln, logx, net, oscio, passengers, picture, procs, sound, tray};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::{Builder, JoinHandle};
@@ -25,7 +25,7 @@ pub fn start(s: &Arc<Shared>) -> Vec<JoinHandle<()>> {
             }
         }).expect("thread")
     };
-    vec![go("watch", watch), go("picture", picture::run), go("sound", sound::run), go("send", send), go("net", net::run), go("upload", net::uploads), go("osc", oscio::run), go("ai", ai::run), go("app", crate::link::run), go("eye", eye::run), go("tray", tray::run)]
+    vec![go("watch", watch), go("picture", picture::run), go("sound", sound::run), go("send", send), go("net", net::run), go("count", passengers::run), go("upload", net::uploads), go("osc", oscio::run), go("ai", ai::run), go("app", crate::link::run), go("eye", eye::run), go("tray", tray::run)]
 }
 
 fn watch(s: Arc<Shared>) {
@@ -66,7 +66,7 @@ fn send(s: Arc<Shared>) {
                 Err(e) => { logln!("{e}"); s.st().encoder_error = e.clone(); s.halt(&e); }
             }
         }
-        if !s.wants() {
+        if !s.sends() {
             s.st().sending = Sending::Off;
             wait = 1;
             std::thread::sleep(Duration::from_millis(50));
@@ -83,7 +83,7 @@ fn send(s: Arc<Shared>) {
         logln!("sending stopped: {why}; again in {wait} s");
         let at = now() + wait * SECOND;
         s.st().sending = Sending::Retry { at, why };
-        while now() < at && s.wants() && !s.stopping() { std::thread::sleep(Duration::from_millis(50)); }
+        while now() < at && s.sends() && !s.stopping() { std::thread::sleep(Duration::from_millis(50)); }
         wait = (wait * 2).min(15);
     }
 }
@@ -99,7 +99,7 @@ fn once(s: &Shared, ffmpeg: &std::path::Path, enc: &str, slate: &Arc<Frame>) -> 
     let (mut n, mut up_at) = (0i64, None);
     let (mut last, mut frozen): (Option<Arc<Frame>>, Option<Arc<Frame>>) = (None, None);
     let (mut late, mut mark) = (0u32, (now(), 0i64));
-    while s.wants() && !s.stopping() {
+    while s.sends() && !s.stopping() {
         // Frame n shows the moment `media`, and the 1600 samples with it are of the same moment.
         let media = base + n * SECOND / crate::FPS;
         sleep_until(media + DELAY);
@@ -109,15 +109,17 @@ fn once(s: &Shared, ffmpeg: &std::path::Path, enc: &str, slate: &Arc<Frame>) -> 
         let (card, hold) = { let st = s.st(); (st.holding(), st.hold) };
         if hold == 0 { frozen = None; }
         let f = s.frames().iter().rev().find(|f| f.t <= media).cloned().filter(|f| media - f.t < STALE).filter(|_| !card);
+        // Not known yet whether we were still in the same instance then: the last picture stays, with silence.
+        let known = s.may_leave(media);
         // A new shot is still being checked: the last picture stays, for three seconds at most.
-        let f = if hold != 0 && hold <= media {
+        let f = if !known { last.clone().filter(|f| !card && media - f.t < STALE) } else if hold != 0 && hold <= media {
             if frozen.is_none() { frozen = last.clone(); }
             frozen.clone().filter(|_| !card && media - hold < STALE)
         } else { last = f.clone(); f };
         let f = f.unwrap_or_else(|| slate.clone());
         let first = (base as i128 * RATE as i128 / SECOND as i128) as i64 + n * RATE / crate::FPS - offset;
         let n0 = (RATE / crate::FPS) as usize;
-        let snd = if s.settings().sound { s.sound().read(first, n0) } else { vec![[0.0; 2]; n0] };
+        let snd = if known && s.settings().sound { s.sound().read(first, n0) } else { vec![[0.0; 2]; n0] };
         e.push(f, pcm(&snd))?;
         n += 1;
         if n % crate::FPS == 0 {

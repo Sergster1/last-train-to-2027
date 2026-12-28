@@ -7,8 +7,10 @@ What it does for the person using it is in [package/README.txt](package/README.t
 ## Check it yourself
 | Question | Where to look |
 |---|---|
-| What goes to the server? | `src/net.rs` (name, instance, status every 2 s, small preview, photos), `src/encode.rs` and `src/relay.rs` (video and sound) |
-| When does it start? | `Shared::start` in `src/shared.rs`, called only after the page in `App::trust` (`src/ui.rs`) |
+| What goes to the server? | `src/net.rs` (name, instance, status every 2 s with the number of people, small preview, photos), `src/encode.rs` and `src/relay.rs` (video and sound) |
+| When does it start? | `Shared::start` in `src/shared.rs`, called only after the page in `App::trust` (`src/ui.rs`). The number of people: as soon as the director has accepted you, while COUNT is on |
+| What is read from VRChat's log? | `src/passengers.rs`: which kind of instance, who joins and leaves, whether the radio plays there. Only the number and one word such as "friends+" are sent; the test `only_a_number_leaves` checks it |
+| When does it stop by itself? | `src/place.rs` (which instances are private), `Shared::arrive` and `Shared::may_leave` in `src/shared.rs`. `tools/private_test.py` proves with a real receiver that nothing leaves |
 | Which picture and sound? | `src/spout.rs`, `src/wgc.rs` (VRChat's camera or window), `src/sound.rs` (only the VRChat process, only when switched on) |
 | What does it do to VRChat? | `src/oscio.rs`: OSC messages below `/usercamera/` and `/dolly/`. A test makes sure it never writes files there and never touches movement |
 | Where do the shots come from? | `src/cameraman.rs` (geometry), `src/eye.rs` (is something in the way?) |
@@ -17,8 +19,30 @@ What it does for the person using it is in [package/README.txt](package/README.t
 | Optional AI | `src/ai.rs`: off at every start. Either your own key (or a model on your PC) with a spending limit, or, if the host allows it, a small picture to the host's server, which asks Anthropic; no key of the host is in the program or ever sent to it |
 | Your own AI app | `src/mcp.rs`, `src/link.rs`, `src/pipe.rs`: see "Your own AI app" below. The program never starts, installs, logs in or sets up an AI app |
 
-It has no autostart, no updater, no telemetry, and asks for no admin rights.
+It has no autostart, no updater, no usage statistics, and asks for no admin rights.
 One weak point to know: the video itself travels by RTSP without encryption, as is usual for such streams.
+
+## Private instances stop the camera
+When you join an invite or invite+ instance, the camera stops by itself, on your PC, before a single picture or sound from there is sent. The window comes back and says
+so, with two buttons: **Keep it off** and **Send anyway**. The second one asks whether everyone there knows they can be seen on the stream.
+
+- Your yes counts for this one instance. The next private one stops the camera again. There is no "always".
+- When you are back in another instance it does not start by itself: one press on START THE CAMERA AGAIN.
+- While you change instance nothing is sent. From one open instance to another it goes on by itself.
+- How it works: VRChat writes the kind of instance into its log when you begin to join. Every picture and sound waits a moment (0.15 s) and leaves only when the log was
+  read after it was made and there was still nothing about a private instance. If the log cannot be read for a moment, nothing leaves either.
+- A kind of instance that this program does not know counts as private.
+- If VRChat writes no log (its settings, Logging), the program cannot notice private instances. It says so before you start, and you decide.
+- The stream shows its usual closed doors, nobody is told why. While you send with "Send anyway", the director sees "Sends from a private instance", to be able to hide it.
+
+## Counting the passengers
+The radio screen shows how many people ride along, in all instances together. One person per instance with this program is enough.
+
+- The program reads the log that VRChat writes on your PC and counts who comes and goes. **Only the number leaves your PC**, with a scrambled code of the instance, so that two
+  cameras in the same place are not counted twice. Names and user ids are never sent, stored or shown.
+- It counts only while the radio plays in your world, and also when you do not film: open the program, be accepted, done.
+- You see the number under the preview. Press COUNT there to switch it off; then only the lines about the instance itself are read, to notice private ones. It is remembered.
+- If it says it cannot count, switch on Logging in VRChat's settings. Everything else works without it.
 
 ## Who looks at your pictures
 Nobody but the director, until you switch an AI on; it is off at every start. Then the preview always says which one is looking now.

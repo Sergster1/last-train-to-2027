@@ -2,7 +2,8 @@
 
 Door   tells MediaMTX which keys may publish now, through its control API, without a restart. Also cuts streams of
        people who were removed and of those who send far too much.
-Eyes   looks at single key frames of the cameras for the director's page, slowly, and only while the page is open.
+Eyes   looks at single key frames of the cameras, slowly: all of them for the director's page while that is open, and always those
+       the director has approved, to notice black and frozen pictures.
 
 MediaMTX forgets users added this way when it restarts, so Door compares and repairs every few seconds.
 The names used here are from MediaMTX 1.23.0 (internal/api/api.go, internal/defs/api_internal_user.go, api_rtsp.go).
@@ -17,11 +18,14 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.parse
 
+CAMERAS = "~^cam/([1-9]|1[0-9]|20)$"                  # the cameras' place in the config, see mediamtx_config.py
 EVERY = 5              # seconds between two looks at MediaMTX when nothing changed
 TOO_MUCH = 12_000      # kbit/s; the camera program sends 3000
 MEASURE = 10           # seconds over which that is measured
 EYES = 2               # how many cameras are looked at at the same time (mostly waiting for a key frame)
+GREY = 64 * 36         # bytes: the same picture as small grey dots, for that
 EYES_CPU = 0.2         # of one processor core, all of them together
 
 
@@ -42,6 +46,7 @@ class Door:
         self.login = "Basic " + base64.b64encode(b"desk:" + password.encode()).decode()
         self.since = {}                              # camera number -> when its key was last taken away or given
         self.given = {}                              # camera number -> the key's hash as we gave it. MediaMTX shows only "<redacted>"
+        self.no_clocks = False                       # it has been said once that this MediaMTX cannot do it
         self.meters = {}                             # session id -> (time, bytes)
 
     def ask(self, method, path, body=None):
@@ -68,8 +73,24 @@ class Door:
             items, page, pages = items + d["items"], page + 1, min(d["pageCount"], 20)
         return items
 
+    def clocks(self):
+        """Sound and picture belong together as the sender says, not as they arrive. MediaMTX forgets this when it starts again, and a change cuts
+        the running cameras once, so only if it is not so yet. An older config without these paths, or a refusal, must not stop the rest."""
+        path = urllib.parse.quote(CAMERAS, safe="")
+        try:
+            if self.ask("GET", "config/paths/get/" + path).get("useAbsoluteTimestamp") is False:
+                self.ask("PATCH", "config/paths/patch/" + path, {"useAbsoluteTimestamp": True})
+                self.log("video server: sound and picture now go by the sender's clock")
+        except OSError as e:
+            if "answered" not in str(e):             # it does not run at all: the caller says so
+                raise
+            if not self.no_clocks:
+                self.log(f"video server: sound may be up to 0.2 s off its picture ({e})")
+            self.no_clocks = True
+
     def sync(self):
         """Makes MediaMTX accept exactly the keys the desk accepts, then removes who should not be there."""
+        self.clocks()                                # before anybody is let in
         want, known = self.desk.may_publish(), set()
         for u in self.everything("config/internal-users/list"):
             n = camera_number(u["user"], "cam")
@@ -132,16 +153,19 @@ class Eyes:
         return nice + ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "quiet", "-threads", "1", "-max_pixels",
                        str(1920 * 1088), "-skip_frame", "nokey", "-rtsp_transport", "tcp", "-allowed_media_types",
                        "video", self.limit, "4000000", "-probesize", "1000000", "-analyzeduration", "0", "-i",
-                       f"rtsp://127.0.0.1:{self.port}/cam/{n}", "-map", "0:v:0", "-frames:v", "1", "-vf",
-                       "scale=320:180:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=320:180:-1:-1",
-                       "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p", "-f", "image2pipe", "pipe:1"]
+                       f"rtsp://127.0.0.1:{self.port}/cam/{n}", "-filter_complex_threads", "1", "-filter_complex",
+                       "[0:v:0]scale=320:180:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=320:180:-1:-1,split[a][b];"
+                       "[b]scale=64:36:flags=area,format=gray[c]",
+                       "-map", "[a]", "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj420p", "-f", "image2pipe", "pipe:1",
+                       "-map", "[c]", "-frames:v", "1", "-f", "rawvideo", "pipe:2"]          # nothing else is written there at "quiet"
 
     def look(self, n):
+        """(JPEG, grey dots)"""
         try:
-            return subprocess.run(self.command(n), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL, timeout=9).stdout
+            done = subprocess.run(self.command(n), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=9)
+            return done.stdout, done.stderr
         except (OSError, subprocess.SubprocessError):
-            return b""
+            return b"", b""
 
     @staticmethod
     def spent():
@@ -161,10 +185,12 @@ class Eyes:
                 continue
             start, before = time.monotonic(), self.spent()
             try:
-                self.desk.seen(camera, self.look(camera.n))
+                self.desk.seen(camera, *self.look(camera.n))
             except Exception as e:                   # one odd picture must not end the looking
                 self.log(f"preview failed: {type(e).__name__}")
             cpu = 0.1 if before is None else self.spent() - before
+            if before is not None:                   # the desk looks less often where a look costs much. On the high side: the other one's is in it
+                self.desk.look_cost += (cpu - self.desk.look_cost) * (0.2 if self.desk.look_cost else 1)
             time.sleep(max(0.05, cpu / (EYES_CPU / EYES) - (time.monotonic() - start)))    # never above the budget
 
 

@@ -136,7 +136,7 @@ impl Turn {
 }
 
 /// Picture, auto camera and sending are on. Without that no picture goes to any AI.
-fn filming(s: &Shared) -> bool { s.wants() && s.wish().style != Style::Off && s.st().cam_active }
+fn filming(s: &Shared) -> bool { s.sends() && s.wish().style != Style::Off && s.st().cam_active }
 
 /// Whether a picture may go to the person's AI app now. Asked again right before each one.
 pub fn app_may(s: &Shared) -> bool {
@@ -305,7 +305,7 @@ impl Own {
     }
 
     fn look(&mut self, s: &Shared, a: &AiSettings, shot: i64) {
-        let Some(f) = s.latest(2) else { return };
+        let Some(f) = s.leaving(2) else { return };
         self.next = now() + (a.every * SECOND as f64) as i64;
         if self.model != a.model { self.model = a.model.clone(); self.plain = false; }
         let (w, h, rgb) = gpu::rgb(&f.nv12, 2);
@@ -313,7 +313,7 @@ impl Own {
         let moves = s.st().moves.join(", ");
         let Ok(url) = a.url() else { return };
         let mut answer = ask(&self.agent, a, &url, &body(a, &pic, &moves, self.plain));
-        if let Ok((400, _)) = answer { if !self.plain { self.plain = true; count(s, a, None, false); answer = ask(&self.agent, a, &url, &body(a, &pic, &moves, true)); } }
+        if let Ok((400, _)) = answer { if !self.plain && s.sends() { self.plain = true; count(s, a, None, false); answer = ask(&self.agent, a, &url, &body(a, &pic, &moves, true)); } }
         let late = now() > self.next + 10 * SECOND;
         match answer {
             Ok((200..=299, v)) => {
@@ -373,7 +373,7 @@ fn read_host(code: u16, v: &Value) -> Result<Look, (String, bool, i64)> {
 
 /// One look by the host's AI. Returns the seconds to the next, and whether the host said no for good.
 fn host(s: &Shared, agent: &ureq::Agent, shot: i64) -> (i64, bool) {
-    let Some(f) = s.latest(2) else { return (1, false) };
+    let Some(f) = s.leaving(2) else { return (1, false) };
     let begun = now();
     let (w, h, rgb) = gpu::rgb(&f.nv12, 2);
     let Some(pic) = [70, 50, 30].iter().map(|q| gpu::jpeg(&rgb, w, h, *q)).find(|j| j.len() <= 200_000) else { return (10, false) };
@@ -521,6 +521,7 @@ mod tests {
         let s = Shared::new(Default::default(), Default::default());
         s.want.store(true, std::sync::atomic::Ordering::Relaxed);
         s.consent.store(true, std::sync::atomic::Ordering::Relaxed);
+        s.arrive(crate::place::Place::Here(crate::place::Kind::Public), 1, Some(i64::MAX));
         s.st().cam_active = true;
         s.wish().style = Style::Gentle;
         let may = |ai: Who, backup: Who, turn: Who| { { let mut w = s.wish(); w.ai = ai; w.backup = backup; } s.st().ai.turn = turn; app_may(&s) };

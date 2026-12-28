@@ -21,12 +21,11 @@ pub fn run(s: Arc<Shared>) {
         next += SECOND / 30;
         if now() - next > SECOND / 2 { next = now(); }
         sleep_until(next);
-        let t = now();
-
-        if t >= look_again {
-            look_again = t + SECOND / 2;
+        if now() >= look_again {
+            look_again = now() + SECOND / 2;
             choose(&s, &mut input, &mut gpu);
         }
+        let t = now();
         if let Some(g) = gpu.as_mut() {
             let got = match &mut input {
                 Input::None => Ok((false, None)),

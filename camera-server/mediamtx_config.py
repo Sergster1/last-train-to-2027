@@ -70,7 +70,9 @@ authInternalUsers:
     runOnDemandRestart: yes
     runOnDemandCloseAfter: 10s
 """)
-    out.append(f"  '{CAMERAS}':\n    source: publisher\n    maxReaders: 8\n")
+    # The senders say themselves which sound belongs to which picture. Else MediaMTX goes by when both arrive: 0.08 to 0.2 s off, more on a
+    # bad line. cameras.py sets the same in a MediaMTX that was installed without it (video_server.py)
+    out.append(f"  '{CAMERAS}':\n    source: publisher\n    maxReaders: 8\n    useAbsoluteTimestamp: yes\n")
     return "".join(out)
 
 

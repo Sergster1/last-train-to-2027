@@ -5,7 +5,8 @@ use crate::checks::{self, Check, Fix, Level};
 use crate::clock::{SECOND, now};
 use crate::config::{Settings, Ticket, name, server_address};
 use crate::join::{Identity, Join};
-use crate::shared::{Sending, Server, Shared, Source, State, Tally};
+use crate::place::Place;
+use crate::shared::{Aboard, Card, Sending, Server, Shared, Source, State, Tally};
 use crate::{BAND, GUIDE, W, encode, engine, gpu, logln};
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Id, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2};
 use std::sync::Arc;
@@ -188,6 +189,11 @@ impl App {
                 "join" => self.s.wish().join = true,
                 "leave" => self.s.wish().leave = true,
                 "sound" => self.s.settings().sound = true,
+                "count" => self.s.settings().passengers = true,
+                "yes" => { let v = self.s.st().visit; self.s.anyway(v); }
+                "no" => self.s.st().card = Card::None,
+                "minimize" => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                "nocount" => self.s.settings().passengers = false,
                 _ => {}
             }
         }
@@ -207,7 +213,9 @@ impl Drop for App {
 
 /// The tally as the person should read it. When the server is silent we must not pretend to know.
 pub fn tally(st: &State, wants: bool, t: i64) -> (Tally, String) {
-    if !wants { return (Tally::Off, "Nothing is sent. Nobody sees or hears your instance.".into()); }
+    if !wants && st.stopped { return (Tally::Off, "Your camera is stopped. Nobody sees or hears this instance.".into()); }
+    if !wants { return (Tally::Off, "No picture is sent. Nobody sees or hears your instance.".into()); }
+    if st.may() != Some(true) { return (Tally::Off, "You are changing instance. Nothing is sent on the way.".into()); }
     if t - st.beat_at > 7 * SECOND {
         return match st.tally {
             Tally::Live if t - st.beat_at < 30 * SECOND => (Tally::Live, "Lost contact with the server. Assume you are still on air.".into()),
@@ -224,6 +232,27 @@ pub fn tally(st: &State, wants: bool, t: i64) -> (Tally, String) {
     }
 }
 
+pub const BACK: &str = "You are back. Start the camera again?";
+
+/// Why the camera was stopped by itself, and what that means.
+pub fn stopped(p: Place) -> (&'static str, &'static str) {
+    if p == Place::Blind { ("I cannot read VRChat's log any more, so I stopped your camera.", "Without it I cannot notice when you go to a private instance.") }
+    else { ("You joined a private instance, so I stopped your camera.", "Nothing from here is sent: no picture, no sound, no photos. Viewers see the closed doors, and nobody is told why.") }
+}
+
+/// How many are aboard, or why nobody is counted. True: there is a number.
+fn aboard(st: &State, on: bool) -> (String, bool) {
+    (match st.aboard {
+        _ if !on => "Press to count the passengers in your instance (only the number is sent).",
+        _ if st.radio.is_none() => "Counting starts when the server is reached.",
+        Aboard::Here(n) => return (format!("{n} aboard in your instance"), true),
+        Aboard::Unknown => "One moment, I am counting.",
+        Aboard::Closed => "Counting starts when VRChat is running.",
+        Aboard::Elsewhere => "Counting starts when the radio plays in your world.",
+        Aboard::NoLog => "I cannot count yet. Please switch on Logging in VRChat's settings.",
+    }.into(), false)
+}
+
 pub fn clock_text(secs: i64) -> String {
     if secs <= 0 { return "now!".into(); }
     if secs >= 100 * 3600 { return format!("{} days", secs / 86400); }
@@ -232,8 +261,9 @@ pub fn clock_text(secs: i64) -> String {
 
 /// Why the big button cannot be pressed yet, if so.
 fn missing(st: &State, vr: bool, picture: bool) -> Option<&'static str> {
-    match st.server { Server::Ok => {} Server::SwitchedOff => return Some("Switched off by the director"), _ => return Some("Looking for the server...") }
+    match st.server { Server::Ok => {} Server::SwitchedOff => return Some("Switched off by the director"), Server::Old(_) => return Some("Program or server too old"), _ => return Some("Looking for the server...") }
     if !vr { return Some("Start VRChat first"); }
+    if st.place == Place::Unsure { return Some("Waiting for your instance..."); }
     if !picture { return Some("Open the stream camera first"); }
     if !st.encoder_error.is_empty() { return Some("No video encoder"); }
     if st.encoder.is_empty() { return Some("One moment..."); }
@@ -294,10 +324,10 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(match lamp { Tally::Live => "● ON AIR - Platform Camera", Tally::Next => "NEXT - Platform Camera", Tally::Ready => "Ready - Platform Camera", Tally::Off => "Platform Camera" }.into()));
         }
 
-        let open = self.asking.is_none() && !self.ai_open;
+        let open = self.asking.is_none() && !self.ai_open && st.card == Card::None;
         let inside = self.s.settings().me.joined();
         self.sign(ui, &st, lamp, &words, t);
-        if inside { self.preview(ui, &st, vr, lamp); } else { self.outside(ui, &st, open, t); }
+        if inside { self.preview(ui, &st, vr, lamp, open); self.passengers(ui, &st, open); } else { self.outside(ui, &st, open, t); }
         self.meter(ui, &st, open);
         self.moves(ui, &st, wants, open, t);
         self.setup(ui, &st, wants, open, inside, t);
@@ -306,7 +336,8 @@ impl eframe::App for App {
         if lamp == Tally::Live {
             ui.painter().rect_stroke(room, 0.0, Stroke::new(8.0, MELON), StrokeKind::Inside);
         }
-        if let Some(a) = self.asking { self.trust(ui, room, a, t); }
+        if st.card != Card::None { self.place_card(ui, room, &st); }
+        else if let Some(a) = self.asking { self.trust(ui, room, a, t); }
         else if self.ai_open { self.ai_card(ui, room, &st); }
     }
 }
@@ -362,9 +393,17 @@ impl App {
         p.rect_filled(Rect::from_min_max(pos2(0.0, 112.0), pos2(full.max.x, 116.0)), 0.0, if lamp == Tally::Live { NAVY } else { MELON });
     }
 
-    fn preview(&mut self, ui: &mut Ui, st: &State, vr: bool, lamp: Tally) {
-        let b = r(20.0, 130.0, 600.0, 337.5);
+    fn preview(&mut self, ui: &mut Ui, st: &State, vr: bool, lamp: Tally, open: bool) {
+        ui.painter().rect_filled(r(20.0, 130.0, 600.0, 317.25), 0.0, PANEL);
+        let b = r(38.0, 130.0, 564.0, 317.25);
         self.picture(ui, st, vr, lamp, b);
+        if st.stopped && st.may() == Some(true) {
+            let q = r(b.min.x + 60.0, b.center().y - 56.0, b.width() - 120.0, 112.0);
+            ui.painter().rect_filled(q, 6.0, CREAM);
+            ui.painter().text(q.center() - vec2(0.0, 30.0), Align2::CENTER_CENTER, BACK, bold(21.0), NAVY);
+            let why = missing(st, vr, self.s.latest(3).is_some());
+            if button(ui, r(q.center().x - 150.0, q.center().y - 2.0, 300.0, 42.0), why.unwrap_or("START THE CAMERA AGAIN"), 18.0, MINT, NAVY, open && why.is_none()).clicked() { self.s.start(); }
+        }
         // Always there while an AI is switched on: who gets the pictures now.
         if let Some((on, words)) = crate::ai::sign(&self.s) {
             let p = ui.painter();
@@ -419,8 +458,8 @@ impl App {
             let q = p.with_clip_rect(b);
             for i in -7..=7 { q.line_segment([c + vec2(i as f32 * 12.0, 40.0), c + vec2(i as f32 * 95.0, 260.0)], Stroke::new(1.0, LINE)); }
             for i in 0..9 { let y = 40.0 + 1.55f32.powi(i) * 5.0; q.hline(b.x_range(), c.y + y, Stroke::new(1.0, LINE)); }
-            p.text(c - vec2(0.0, 44.0), Align2::CENTER_CENTER, if self.s.wants() { "Picture lost" } else { "No picture yet" }, bold(30.0), CREAM);
-            p.text(c - vec2(0.0, 12.0), Align2::CENTER_CENTER, if vr && self.s.wants() { "Viewers see a \"back in a moment\" card. Open the Stream camera again." } else if vr { "Open the camera in VRChat and choose Stream" } else { "VRChat is not running" }, light(17.0), DIM);
+            p.text(c - vec2(0.0, 44.0), Align2::CENTER_CENTER, if self.s.sends() { "Picture lost" } else { "No picture yet" }, bold(30.0), CREAM);
+            p.text(c - vec2(0.0, 12.0), Align2::CENTER_CENTER, if vr && self.s.sends() { "Viewers see a \"back in a moment\" card. Open the Stream camera again." } else if vr { "Open the camera in VRChat and choose Stream" } else { "VRChat is not running" }, light(17.0), DIM);
             if vr && st.source == Source::None {
                 let others: Vec<_> = st.senders.iter().take(3).collect();
                 if !others.is_empty() && self.s.args.sender.is_none() {
@@ -436,24 +475,33 @@ impl App {
         p.rect_stroke(b, 0.0, Stroke::new(if lamp == Tally::Live { 4.0 } else { 1.5 }, if lamp == Tally::Live { MELON } else { LINE }), StrokeKind::Outside);
             }
 
+    /// The people in this instance, counted here. Only the number goes to the server, also while no picture is sent.
+    fn passengers(&self, ui: &mut Ui, st: &State, open: bool) {
+        let on = self.s.settings().passengers;
+        if button(ui, r(20.0, 455.0, 112.0, 24.0), if on { "COUNT: ON" } else { "COUNT: OFF" }, 13.5, if on { MINT } else { NAVY }, if on { NAVY } else { CREAM }, open).clicked() { self.s.settings().passengers = !on; self.s.save(); }
+        let (words, good) = aboard(st, on);
+        fit(ui, pos2(146.0, 466.5), Align2::LEFT_CENTER, if good { 300.0 } else { 474.0 }, &words, if good { 17.0 } else { 14.5 }, good, if good { CREAM } else { DIM });
+        if good { ui.painter().text(pos2(620.0, 468.0), Align2::RIGHT_CENTER, "only the number is sent", light(14.5), DIM); }
+    }
+
     fn meter(&self, ui: &mut Ui, st: &State, open: bool) {
         let on = self.s.settings().sound;
-        if button(ui, r(20.0, 475.0, 112.0, 24.0), if on { "SOUND: ON" } else { "SOUND: OFF" }, 13.5, if on { MINT } else { NAVY }, if on { NAVY } else { CREAM }, open).clicked() { self.s.settings().sound = !on; self.s.save(); }
+        if button(ui, r(20.0, 484.0, 112.0, 24.0), if on { "SOUND: ON" } else { "SOUND: OFF" }, 13.5, if on { MINT } else { NAVY }, if on { NAVY } else { CREAM }, open).clicked() { self.s.settings().sound = !on; self.s.save(); }
         let p = ui.painter();
-        if !on { p.text(pos2(146.0, 488.0), Align2::LEFT_CENTER, "Only the picture is sent. Press to send VRChat's sound too.", light(14.5), DIM); return; }
+        if !on { p.text(pos2(146.0, 497.0), Align2::LEFT_CENTER, "No sound is sent. Press to send VRChat's sound with the picture.", light(14.5), DIM); return; }
         let (x0, n) = (146.0, 52);
         let lit = ((st.db + 60.0) / 60.0 * n as f32).round() as i32;
         for i in 0..n {
             let c = if i >= 49 { MELON } else if i >= 40 { CREAM } else { MINT };
-            p.rect_filled(r(x0 + i as f32 * 7.6, 479.0, 5.4, 16.0), 1.0, if i < lit { c } else { PANEL });
+            p.rect_filled(r(x0 + i as f32 * 7.6, 488.0, 5.4, 16.0), 1.0, if i < lit { c } else { PANEL });
         }
         let word = if !st.sound_open { "waiting" } else if st.db < -70.0 { "silent" } else if st.db < -45.0 { "quiet" } else if st.db > -5.0 { "very loud" } else { "good" };
-        p.text(pos2(620.0, 487.0), Align2::RIGHT_CENTER, word, light(15.0), DIM);
+        p.text(pos2(620.0, 496.0), Align2::RIGHT_CENTER, word, light(15.0), DIM);
     }
 
     /// Before the director has let us in: what to do, then the code. In the place where the picture will be.
     fn outside(&mut self, ui: &mut Ui, st: &State, open: bool, t: i64) {
-        let b = r(20.0, 130.0, 600.0, 337.5);
+        let b = r(20.0, 130.0, 600.0, 342.0);
         let p = ui.painter().clone();
         p.rect_filled(b, 6.0, PANEL);
         let me = self.s.settings().me.clone();
@@ -512,7 +560,7 @@ impl App {
     }
 
     fn moves(&mut self, ui: &mut Ui, st: &State, wants: bool, open: bool, t: i64) {
-        let b = r(20.0, 508.0, 600.0, 114.0);
+        let b = r(20.0, 516.0, 600.0, 114.0);
         ui.painter().rect_filled(b, 6.0, PANEL);
         ui.painter().text(b.min + vec2(14.0, 12.0), Align2::LEFT_TOP, "AUTO CAMERA", bold(14.0), CREAM);
         let (now_on, chosen) = (self.s.wish().style, self.s.settings().style);
@@ -673,11 +721,38 @@ impl App {
             Sending::On => (format!("Sending {:.1} Mbit/s, {:.0} pictures a second, {} encoder", st.kbps as f32 / 1000.0, st.sent_fps, encode::friendly(&st.encoder)), DIM),
             Sending::Starting => ("Connecting to the server...".into(), DIM),
             Sending::Retry { at, why } => (format!("{} Trying again{}.", sentence(why), match (at - t) / SECOND { n if n > 0 => format!(" in {} s", n + 1), _ => " now".into() }), MELON),
+            Sending::Off if inside && st.place == Place::Blind => ("I cannot read VRChat's log, so I cannot notice when you go to a private instance.".into(), MELON),
+            _ if wants && st.may() != Some(true) => ("Nothing is sent until I know which instance this is.".into(), DIM),
             Sending::Off if inside => ("You are in. Before the first picture leaves, you are asked once more.".into(), DIM),
             Sending::Off => ("Nothing is sent before you have read what it is.".into(), DIM),
         };
         let g = ui.painter().layout(text, light(13.0), ink, 400.0);
         ui.painter().galley(pos2(640.0, if g.size().y > 20.0 { 604.0 } else { 610.0 }), g, ink);
+    }
+
+    /// The camera and private instances: what happened, or a question that the person answers for this one visit.
+    fn place_card(&mut self, ui: &mut Ui, room: Rect, st: &State) {
+        ui.painter().rect_filled(room, 0.0, Color32::from_rgba_unmultiplied(6, 8, 20, 225));
+        let b = r(170.0, 150.0, 720.0, 330.0);
+        let p = ui.painter().clone();
+        p.rect_filled(b, 8.0, CREAM);
+        p.rect_filled(r(b.min.x, b.min.y, b.width(), 8.0), 0.0, MELON);
+        let (title, text, left, right) = match st.card {
+            Card::Sure => ("Does everyone here know they can be seen on the stream?", "This is a private instance. Your yes holds only until you leave it, and the director sees that the picture comes from a private one.", "Yes, send", "NO, KEEP IT OFF"),
+            Card::Blind => ("I cannot read VRChat's log, so I cannot notice private instances.", "Please stop the camera yourself before you go to one. If you want me to do it: switch on Logging in VRChat's settings and start VRChat again.", "Start anyway", "NOT NOW"),
+            _ => { let (a, b) = stopped(st.place); (a, b, "KEEP IT OFF", "Send anyway") }
+        };
+        let (at, w) = (b.min + vec2(36.0, 40.0), b.width() - 72.0);
+        let y = wrap(ui, at, w, title, bold(32.0), NAVY);
+        wrap(ui, at + vec2(0.0, y + 16.0), w, text, light(18.5), NAVY);
+        // The careful answer is the coloured one, and never where the last press was.
+        let half = (w - 16.0) / 2.0;
+        let mut press = |i: f32, l: &str| button(ui, r(at.x + i * (half + 16.0), b.max.y - 86.0, half, 56.0), l, 22.0, if l.chars().any(char::is_lowercase) { CREAM } else { MINT }, NAVY, true).clicked();
+        let (l, r) = (press(0.0, left), press(1.0, right));
+        let asked = st.card != Card::Stopped;
+        if asked && l { self.s.anyway(st.visit); }
+        else if !asked && r { self.s.start(); }
+        else if l || r || ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.s.st().card = Card::None; }
     }
 
     /// One page, in plain words, before anything leaves this PC.
@@ -692,7 +767,7 @@ impl App {
         let (c, cw) = (x + 128.0, w - 128.0);
         let mut y = b.min.y + 76.0;
         let head = |y: f32, s: &str| { p.text(pos2(x, y + 2.0), Align2::LEFT_TOP, s, bold(13.5), RUST); };
-        let (sound, photos, style) = { let g = self.s.settings(); (g.sound, g.photos, g.style) };
+        let (sound, photos, count, style) = { let g = self.s.settings(); (g.sound, g.photos, g.passengers, g.style) };
         let tick = |ui: &mut Ui, at: Pos2, on: bool, words: &str, width: f32| {
             let q = r(at.x, at.y, width, 26.0);
             let resp = ui.interact(q, Id::unique(("tick", words)), Sense::click());
@@ -708,13 +783,16 @@ impl App {
         if tick(ui, pos2(c, y), sound, "VRChat's sound, with every voice in the instance (off unless you tick it)", cw) { self.s.settings().sound = !sound; self.s.save(); }
         y += 27.0;
         if tick(ui, pos2(c, y), photos, "photos, when you press the button or the director asks for one", cw) { self.s.settings().photos = !photos; self.s.save(); }
-        y += 34.0;
+        y += 27.0;
+        if tick(ui, pos2(c, y), count, "Count the passengers in my instance (only the number is sent)", cw) { self.s.settings().passengers = !count; self.s.save(); }
+        y += 27.0;
+        y += wrap(ui, pos2(c + 30.0, y), cw - 30.0, "For that the program reads VRChat's own log on this PC, also while your camera is off. Nobody's name leaves it.", light(14.5), NAVY) + 9.0;
         head(y, "WHERE TO");
         let host = self.s.server();
         let host = host.split("://").nth(1).unwrap_or("the server").to_string();
         y += wrap(ui, pos2(c, y), cw, &format!("To {host}. The director looks at it there and decides what goes on the public radio screen. What goes on air can be watched, and recorded, by anyone."), light(15.5), NAVY) + 10.0;
         head(y, "STAYS HERE");
-        y += wrap(ui, pos2(c, y), cw, "Your microphone, Discord, other windows, your files. No autostart, no updates, no statistics.", light(15.5), NAVY) + 10.0;
+        y += wrap(ui, pos2(c, y), cw, "The names of the people around you, your microphone, Discord, other windows, your files. No autostart, no updates.", light(15.5), NAVY) + 10.0;
         head(y, "YOUR CAMERA");
         let half = (cw - 12.0) / 2.0;
         for (i, (l, auto)) in [("The program films the crowd", true), ("I hold the camera myself", false)].into_iter().enumerate() {
@@ -724,7 +802,7 @@ impl App {
         y += 34.0;
         y += wrap(ui, pos2(c, y), cw, if style != Style::Off { "While you send, it drives your VRChat camera by OSC, up to 18 m around the crowd you stand in. It films everybody there." } else { "The program only sends what your camera sees and controls nothing." }, light(14.5), NAVY) + 10.0;
         head(y, "TO STOP");
-        y += wrap(ui, pos2(c, y), cw, "Press STOP SENDING, or right-click the little lamp next to the clock, or close the program. It ends at once. Stop before you go to another instance.", light(15.5), NAVY) + 10.0;
+        y += wrap(ui, pos2(c, y), cw, "Press STOP SENDING, or right-click the little lamp next to the clock, or close the program. It ends at once. In a private instance (invite, invite+) it stops by itself and asks you.", light(15.5), NAVY) + 10.0;
         head(y, "TELL PEOPLE");
         let line = if sound { CHAT_SOUND } else { CHAT_LINE };
         let q = r(c, y, cw, 60.0);
@@ -734,7 +812,7 @@ impl App {
         if button(ui, r(q.max.x - 98.0, q.center().y - 17.0, 86.0, 34.0), if done { "Copied" } else { "Copy" }, 15.0, MINT, NAVY, true).clicked() { ui.ctx().copy_text(line.into()); self.copied = t; }
         y = q.max.y + 9.0;
         if ask == Ask::Send && tick(ui, pos2(c, y), self.told, "I have told the people in my instance", cw) { self.told = !self.told; }
-        if ask == Ask::Join { wrap(ui, pos2(c, y + 2.0), cw, "Now only your name and the name of your instance go out. The camera waits until you press START.", light(14.5), NAVY); }
+        if ask == Ask::Join { wrap(ui, pos2(c, y + 2.0), cw, "Now only your name and the name of your instance go out, and the number once you are in. The camera waits until you press START.", light(14.5), NAVY); }
         let y = b.max.y - 58.0;
         if button(ui, r(x, y, 130.0, 44.0), "Not now", 17.0, CREAM, NAVY, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.asking = None; }
         let go = r(b.max.x - 28.0 - 430.0, y, 430.0, 44.0);
@@ -1012,16 +1090,18 @@ fn sentence(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::place::Kind;
     #[test]
     fn chat_lines_fit_vrchat() { for l in [CHAT_LINE, CHAT_SOUND] { assert!(l.chars().count() <= 144, "{}", l.chars().count()); } }
     #[test]
     fn tally_never_promises_too_much() {
         let s = 100 * SECOND;
-        let mut st = State { tally: Tally::Live, beat_at: s, sending: Sending::On, ..Default::default() };
+        let mut st = State { tally: Tally::Live, beat_at: s, sending: Sending::On, place: Place::Here(Kind::Public), ..Default::default() };
         assert_eq!(tally(&st, true, s).0, Tally::Live);
         assert_eq!(tally(&st, false, s).0, Tally::Off);
         assert_eq!(tally(&st, true, s + 15 * SECOND).0, Tally::Live, "maybe still on air: say so");
         assert_eq!(tally(&st, true, s + 40 * SECOND).0, Tally::Off);
+        for p in [Place::Unsure, Place::Blind, Place::Here(Kind::Invite)] { assert_eq!(tally(&State { place: p, ..st.clone() }, true, s).0, Tally::Off); }
         st.tally = Tally::Ready;
         assert_eq!(tally(&st, true, s + 10 * SECOND).0, Tally::Off);
         st.sending = Sending::Retry { at: 0, why: String::new() };

@@ -237,6 +237,7 @@ mod tests {
             s.settings().ai.app_every = 0.3;
             s.want.store(true, Ordering::Relaxed);
             s.consent.store(true, Ordering::Relaxed);
+            s.arrive(crate::place::Place::Here(crate::place::Kind::Public), 1, Some(i64::MAX));
             { let mut w = s.wish(); w.ai = Who::App; w.style = Style::Gentle; }
             { let mut st = s.st(); st.cam_active = true; st.shot_at = now() - 5 * SECOND; }
             s.frames().push_back(Arc::new(Frame { t: now() + 600 * SECOND, nv12: vec![128; 1280 * 720 * 3 / 2] }));

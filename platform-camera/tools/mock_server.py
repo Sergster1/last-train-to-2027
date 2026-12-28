@@ -1,7 +1,7 @@
 """Stand-in for the server, tests only: the HTTP API, and an RTSP door that demands a login before ffmpeg records.
    python -I mock_server.py HTTP_PORT RTSP_PORT OUTDIR [basic|digest]       needs ffmpeg on the PATH or in FFMPEG
    control: GET /ctl?tally=live&message=hi&photo=1&code=403   join=accept|refuse|remove|closed|busy   in=SECONDS to midnight   preview=0
-            ai=1 the host's AI is offered   look=403|429|503 its next answers"""
+            ai=1 the host's AI is offered   look=403|429|503 its next answers   count=0 an older server that counts no passengers"""
 import sys, os, json, time, threading, subprocess, socket, hashlib, base64
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
@@ -11,9 +11,13 @@ FF = os.environ.get("FFMPEG", "ffmpeg")
 KEYS = {3: "TESTKEYTESTKEYTESTKEY234"}      # number -> key; somebody who joined gets 7
 ASK = {}                                    # code -> {"sha", "state", "name", "message"}
 os.makedirs(OUT, exist_ok=True)
-S = dict(tally="ready", message="", photo=0, code=0, midnight="Eastern", at=time.time() + 754, rtsp=1, stall=0, preview=1, join="", ai=0, look=0)
+S = dict(tally="ready", message="", photo=0, code=0, midnight="Eastern", at=time.time() + 754, rtsp=1, stall=0, preview=1, join="", ai=0, look=0, count=1)
+RADIO = lambda: {"passengers": {"key": "0123456789abcdef", "host": "radio.example.org"}} if S["count"] else {}
 log = open(os.path.join(OUT, "server.log"), "a", buffering=1)
 def say(*a): print(f"{time.time():.2f}", *a, file=log)
+def keep(what, body):                        # every single picture that ever came
+    os.makedirs(os.path.join(OUT, "all"), exist_ok=True)
+    open(os.path.join(OUT, "all", f"{what}-{time.time_ns()}.jpg"), "wb").write(body)
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
@@ -37,6 +41,7 @@ class H(BaseHTTPRequestHandler):
         if S["code"]: return self.answer(S["code"])
         p = u.path.rsplit("/", 1)[1]
         if u.path == "/ai/look":
+            keep("look", body)
             say("look", len(body), body[:3].hex(), self.headers.get("Content-Type")); S["looks"] = S.get("looks", 0) + 1
             if not S["ai"]: return self.answer(403, {"error": "The host has not switched this on.", "state": "off"})
             if S["look"]: return self.answer(S["look"], {"error": "The limit for today is reached.", "state": "spent", "wait": 12})
@@ -44,12 +49,12 @@ class H(BaseHTTPRequestHandler):
             return self.answer(200, {"blocked": False, "aim": "ok", "shot": shot, "direction": "right" if shot == "sweep" else "none", "zoom": "same"})
         if p == "hello":
             say("hello", body.decode())
-            return self.answer(200, {"n": n, "rtsp": f"rtsp://127.0.0.1:{RTSP}/cam/{n}", "user": f"cam{n}", "video": {"w": 1280, "h": 720, "fps": 30, "kbps": 3000}})
+            return self.answer(200, {"n": n, "rtsp": f"rtsp://127.0.0.1:{RTSP}/cam/{n}", "user": f"cam{n}", "video": {"w": 1280, "h": 720, "fps": 30, "kbps": 3000}, **RADIO()})
         if p == "beat":
             say("beat", body.decode())
-            return self.answer(200, {"tally": S["tally"], "message": S["message"], "midnight": {"name": S["midnight"], "in": S["at"] - time.time()}, "take_photo": S["photo"], "preview": bool(S["preview"]), "ai": bool(S["ai"])})
+            return self.answer(200, {"tally": S["tally"], "message": S["message"], "midnight": {"name": S["midnight"], "in": S["at"] - time.time()}, "take_photo": S["photo"], "preview": bool(S["preview"]), "ai": bool(S["ai"]), **RADIO()})
         if p in ("preview", "photo"):
-            open(os.path.join(OUT, f"{p}.jpg"), "wb").write(body); say(p, len(body), q)
+            open(os.path.join(OUT, f"{p}.jpg"), "wb").write(body); keep(p, body); say(p, len(body), q)
             return self.answer(200)
         self.answer(404)
     def join(self, code, body):

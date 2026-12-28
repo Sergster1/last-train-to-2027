@@ -45,6 +45,8 @@ pub struct TestArgs {
     pub ai: Option<String>,
     /// A little timetable: "5:stop,9:photo".
     pub todo: Vec<(f32, String)>,
+    /// Another folder than VRChat's own for its log.
+    pub log: Option<PathBuf>,
     /// Opens a card for a screenshot: consent or ai.
     pub card: Option<String>,
 }
@@ -87,6 +89,7 @@ impl Args {
                 "--test-encoder" => t.encoder = Some(v()?),
                 "--test-ai" => t.ai = Some(v()?),
                 "--test-do" => t.todo = v()?.split(',').filter_map(|p| p.split_once(':').and_then(|(a, b)| Some((a.parse().ok()?, b.to_string())))).collect(),
+                "--test-log" => t.log = Some(v()?.into()),
                 "--test-card" => t.card = Some(v()?),
                 _ => return Err(format!("unknown option {k}")),
             }
@@ -127,6 +130,8 @@ pub struct Settings {
     pub sound: bool,
     /// The director may ask for a photo.
     pub photos: bool,
+    /// Count the people in the instance and send the number, also while no picture is sent.
+    pub passengers: bool,
     /// Who films: the auto camera in one of its styles, or (Off) the person.
     pub style: Style,
     /// Moves the sound against the picture, in milliseconds (positive: sound later). Only by editing the file.
@@ -136,7 +141,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { instance: String::new(), operator: String::new(), server: String::new(), me: Identity::default(), sound: false, photos: true, style: Style::Gentle, sound_offset_ms: 0, ai: Default::default() }
+        Settings { instance: String::new(), operator: String::new(), server: String::new(), me: Identity::default(), sound: false, photos: true, passengers: true, style: Style::Gentle, sound_offset_ms: 0, ai: Default::default() }
     }
 }
 

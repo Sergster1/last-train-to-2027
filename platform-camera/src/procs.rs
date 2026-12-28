@@ -1,21 +1,23 @@
 //! Questions to Windows: which process, which ports it holds, which window it owns. Read only.
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, STILL_ACTIVE};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, STILL_ACTIVE};
 use windows::core::BOOL;
 use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::Networking::WinSock::AF_INET;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
-use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub fn find(exe: &str) -> Option<u32> {
+pub fn find(exe: &str) -> Option<u32> { all(exe).first().copied() }
+
+pub fn all(exe: &str) -> Vec<u32> {
     unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return vec![] };
         let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
         let mut ok = Process32FirstW(snap, &mut e).is_ok();
-        let mut found = None;
-        while ok && found.is_none() {
+        let mut found = vec![];
+        while ok {
             let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
-            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(exe) { found = Some(e.th32ProcessID); }
+            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(exe) { found.push(e.th32ProcessID); }
             ok = Process32NextW(snap, &mut e).is_ok();
         }
         let _ = CloseHandle(snap);
@@ -30,6 +32,18 @@ pub fn alive(pid: u32) -> bool {
         let r = GetExitCodeProcess(h, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
         let _ = CloseHandle(h);
         r
+    }
+}
+
+/// When this process started, in Windows' 100 ns, or 0.
+pub fn started(pid: u32) -> u64 {
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return 0 };
+        let (mut t, mut x) = (FILETIME::default(), [FILETIME::default(); 3]);
+        let [a, b, c] = &mut x;
+        let _ = GetProcessTimes(h, &mut t, a, b, c);
+        let _ = CloseHandle(h);
+        (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
     }
 }
 
@@ -91,6 +105,19 @@ pub fn main_window(pid: u32) -> Option<HWND> {
     (s.best > 0).then_some(s.w)
 }
 
+/// Brings the minimized windows of a process back, without taking the keyboard from the game.
+pub fn restore(pid: u32) {
+    unsafe extern "system" fn each(w: HWND, l: LPARAM) -> BOOL {
+        unsafe {
+            let mut pid = 0;
+            GetWindowThreadProcessId(w, Some(&mut pid));
+            if pid as isize == l.0 && IsWindowVisible(w).as_bool() && IsIconic(w).as_bool() { let _ = ShowWindow(w, SW_SHOWNOACTIVATE); }
+            true.into()
+        }
+    }
+    unsafe { let _ = EnumWindows(Some(each), LPARAM(pid as isize)); }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +125,7 @@ mod tests {
     fn sees_itself() {
         let me = std::process::id();
         assert!(alive(me) && !alive(0xFFFF_FFF0));
+        assert!(started(me) > 134_000_000_000_000_000 && started(0xFFFF_FFF0) == 0);
         assert!(find("no-such-program-here.exe").is_none());
         let u = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         assert_eq!(udp_owners(u.local_addr().unwrap().port()), vec![me]);

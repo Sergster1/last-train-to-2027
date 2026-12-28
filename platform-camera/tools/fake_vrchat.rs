@@ -14,6 +14,20 @@ use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Interface, w};
 
+/// We are in a private instance (--rooms): from the moment VRChat's log says so, the picture is red and the tone is 3 kHz without a pause.
+static PRIVATE: AtomicBool = AtomicBool::new(false);
+
+/// --rooms "0:~hidden(usr_1),9.5:~private(usr_1)" --room-log FILE: joins these instances at these seconds, as VRChat's log would tell it.
+fn rooms(list: &str, file: &str, t0: i64) {
+    let mut f = std::fs::File::options().create(true).append(true).open(file).unwrap();
+    for (n, (at, tags)) in list.split(',').filter_map(|x| x.split_once(':')).enumerate() {
+        sleep_until(t0 + (at.parse::<f64>().unwrap() * SECOND as f64) as i64);
+        PRIVATE.store(false, Ordering::SeqCst);
+        f.write_all(format!("2026.12.31 20:00:00 Debug      -  [Behaviour] Joining wrld_11111111-2222-3333-4444-555555555555:{n}{tags}~region(us)\r\n\r\n").as_bytes()).unwrap();
+        PRIVATE.store(tags.contains("~private"), Ordering::SeqCst);
+    }
+}
+
 struct Opt { mixed: bool, sender: String, osc_in: u16, osc_out: u16, keyed: bool, w: u32, h: u32, fmt: u32, vanish: f64, back: f64, resize_at: f64, grab_at: f64, exit_at: f64, image: Option<String>, log: Option<String>, amp: f32, mute: bool, query: bool, no_osc: bool, sound: Option<String>, still: bool, flood: bool, closed: bool, deaf: u32, wall: Vec<f64>, /** From here on the player walks 4 m and turns by 50 degrees within 3 s. */ walk: f64, /** The player is suddenly 60 m away. */ far: f64 }
 
 fn main() {
@@ -30,6 +44,7 @@ fn main() {
     });
     assert!(![9000, 9001].contains(&o.osc_in) && ![9000, 9001].contains(&o.osc_out) && o.sender.starts_with("FAKE"));
     let t0 = now();
+    if let (Some(l), Some(f)) = (get("--rooms"), get("--room-log")) { std::thread::spawn(move || rooms(&l, &f, t0)); }
     // With --camera-closed the sender appears only after /usercamera/Mode 2, as in the real game.
     let open = Arc::new(AtomicBool::new(!o.closed));
     if !o.no_osc { let (q, m) = (o.clone(), open.clone()); std::thread::spawn(move || osc(&q, t0, &m)); }
@@ -69,6 +84,8 @@ unsafe fn spout(o: &Opt, t0: i64, (w, h): (u32, u32), go: &dyn Fn() -> bool) -> 
         g.ctx.UpdateSubresource(&flash, 0, None, vec![255u8; (w * h * 4) as usize].as_ptr() as *const _, w * 4, 0);
         // Bricks: full of edges, and still a wall.
         let wall: Vec<u8> = (0..w * h).flat_map(|i| { let (x, y) = (i % w, i / w); let x = x + y / 60 % 2 * 60; let v = if y % 60 < 5 || x % 120 < 5 { 40 } else { 58 + ((x / 120 * 7 + y / 60 * 13) % 9) as u8 }; [v - 12, v - 6, v + 12, 255] }).collect();
+        let red = platform_camera::gpu::texture(&g.dev, &d)?;
+        g.ctx.UpdateSubresource(&red, 0, None, base.chunks_exact(4).flat_map(|p| [p[0] / 3, p[1] / 3, 255, 255]).collect::<Vec<u8>>().as_ptr() as *const _, w * 4, 0);
         let plain = platform_camera::gpu::texture(&g.dev, &d)?;
         g.ctx.UpdateSubresource(&plain, 0, None, wall.as_ptr() as *const _, w * 4, 0);
         d.MiscFlags = if o.keyed { D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0 } else { D3D11_RESOURCE_MISC_SHARED.0 } as u32;
@@ -100,7 +117,8 @@ unsafe fn spout(o: &Opt, t0: i64, (w, h): (u32, u32), go: &dyn Fn() -> bool) -> 
             if locked {
                 let walled = o.wall.len() == 2 && (t - t0) as f64 / SECOND as f64 > o.wall[0] && ((t - t0) as f64 / SECOND as f64) < o.wall[1];
                 let pan = if o.still { 0 } else { ((n as i32 % 320 - 160).abs() / 2) as u32 };
-                if !walled && !lit { g.ctx.CopySubresourceRegion(&shared, 0, 0, 0, 0, &normal, 0, Some(&D3D11_BOX { left: pan, top: 0, front: 0, right: w, bottom: h, back: 1 })); }
+                let private = PRIVATE.load(Ordering::SeqCst);
+                if private || !walled && !lit { g.ctx.CopySubresourceRegion(&shared, 0, 0, 0, 0, if private { &red } else { &normal }, 0, Some(&D3D11_BOX { left: pan, top: 0, front: 0, right: w, bottom: h, back: 1 })); }
                 else { g.ctx.CopyResource(&shared, if walled { &plain } else { &flash }); }
                 let x = if o.still { 0 } else { n * 6 % (w - 60) };
                 let c = vec![if lit { 0u8 } else { 200 }; 60 * 24 * 4];
@@ -161,7 +179,7 @@ fn tone(o: &Opt) -> Result<(), wasapi::WasapiError> {
         let mut b = Vec::with_capacity(n * 8);
         for i in 0..n as u64 {
             let k = written + i;
-            let v = if !file.is_empty() { file[k as usize % file.len()] * o.amp } else {
+            let v = if PRIVATE.load(Ordering::SeqCst) { (k as f64 / 16.0 * std::f64::consts::TAU).sin() as f32 * o.amp } else if !file.is_empty() { file[k as usize % file.len()] * o.amp } else {
                 let t = t0 + (k as f64 / 48000.0 * SECOND as f64) as i64;
                 let q = t.rem_euclid(2 * SECOND);
                 if started && q < SECOND / 10 { (k as f64 / 48.0 * std::f64::consts::TAU).sin() as f32 * o.amp } else { 0.0 }

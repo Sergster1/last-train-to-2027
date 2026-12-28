@@ -18,6 +18,7 @@ import threading
 import time
 import unittest
 import unittest.mock
+import urllib.parse
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -82,6 +83,9 @@ JPEG, BIG_PNG = picture(), picture("1920x1080", "png")
 said = io.StringIO()                                                        # everything the server logs in these tests
 
 
+cameras.CAN = ("shut",)              # the screen of these tests can hide a camera at once; test_auto.py has the ones that cannot
+
+
 def setUpModule():
     global quiet
     quiet = redirect_stdout(said)
@@ -114,8 +118,9 @@ class DeskCase(Case):
         return cameras.Desk(self.run_dir, KEYS, STOPS, clock=self.time.wall, mono=self.time.mono, schedule="cam/1 Eastern 75 6", rtsp=RTSP)
 
     def on_disk(self):
+        """Who is on air; "shut" beside it is for test_auto.py."""
         with open(os.path.join(self.run_dir, "live.json"), encoding="utf-8") as f:
-            return json.load(f)
+            return {k: v for k, v in json.load(f).items() if k != "shut"}
 
     def pass_time(self, seconds, *sending, desk=None, beat=GOOD):
         for _ in range(int(seconds * 2)):
@@ -402,7 +407,7 @@ class PartyWall(DeskCase):
 
     def test_a_guest_thrown_out_of_the_wall(self):
         key = "ab" * 32
-        code = self.desk.join({"key_sha256": hashlib.sha256(key.encode()).hexdigest(), "name": "Kiwi", "place": "Beach", "note": "", "program": "1"}, "192.0.2.1")["code"]
+        code = self.desk.join({"key_sha256": hashlib.sha256(key.encode()).hexdigest(), "name": "Kiwi", "place": "Beach", "note": "", "program": "1.0.0-beta.2"}, "192.0.2.1")["code"]
         self.desk.answer_request(code, True)
         n = next(n for n in self.desk.keys if self.desk.cameras[n].guest)
         self.on_wall(1, 2, n)
@@ -816,6 +821,279 @@ class Joining(DeskCase):
         self.assertEqual(self.desk.cameras[1].preview, b"")
 
 
+class Paused(DeskCase):
+    """The program stops the camera in a private instance and says only that it has."""
+    PAUSE = {"state": "idle", "fps": 0, "pause": True}
+
+    def test_off_at_once_and_nothing_is_kept(self):
+        self.pass_time(4, 1, 2)
+        self.desk.preview(1, JPEG)
+        self.desk.take("cam/1", "")
+        look = self.desk.cameras[1]
+        self.desk.beat(1, {**GOOD, "pause": True})   # whatever else it says
+        self.assertEqual(self.on_disk(), {})
+        s = self.desk.state()["cameras"][0]
+        self.assertEqual((s["paused"], s["ready"], s["preview"], s["state"], s["fps"], s["private"]), (True, False, 0, "idle", 0, ""))
+        self.desk.seen(look, JPEG)                   # a look at the video that had begun before
+        self.assertEqual(self.desk.state()["cameras"][0]["preview"], 0)
+        self.assertIn("paused", self.refused(409, self.desk.take, "cam/1", ""))
+        self.assertNotIn("private", json.dumps(self.desk.state()["events"]))         # nobody is told why
+        self.pass_time(60, 1, beat=self.PAUSE)
+        self.assertEqual((self.on_disk(), self.desk.next), ({}, "cam/1"))
+        self.pass_time(4, 1)
+        self.assertEqual(self.on_disk(), {})         # by hand: one press
+        self.desk.take("cam/1", "")
+        self.assertEqual(self.on_disk()["feed"], "cam/1")
+
+    def test_its_people_count_but_the_page_shows_no_number(self):
+        self.desk.hello(1, {})
+        self.desk.beat(1, {**self.PAUSE, "aboard": 9, "ride": "a" * 16})
+        s = self.desk.state()
+        self.assertEqual((s["passengers"]["aboard"], s["cameras"][0]["aboard"]), (9, None))
+
+    def test_the_others_on_a_wall_stay(self):
+        self.pass_time(4, 1, 2, 3)
+        for n in (1, 2, 3):
+            self.desk.set_wall({"add": f"cam/{n}"})
+        self.desk.take("wall")
+        self.desk.beat(2, self.PAUSE)
+        self.assertEqual([e["feed"] for e in self.on_disk()["wall"]], ["cam/1", "cam/3"])
+
+    def test_the_schedule_takes_it_again(self):
+        entry = self.desk.schedule[0]
+        self.desk.set_schedule({**entry, "on": True})
+        self.pass_time(entry["at"] - entry["before"] - self.time.wall() + 10, 1)
+        self.assertEqual(self.on_disk()["feed"], "cam/1")
+        self.desk.beat(1, self.PAUSE)
+        self.assertEqual(self.on_disk(), {})
+        self.pass_time(20, 1, beat=self.PAUSE)
+        self.assertEqual(self.on_disk(), {})
+        self.pass_time(4, 1)
+        self.assertEqual(self.on_disk()["feed"], "cam/1")
+
+    def test_from_a_private_instance_all_the_same(self):
+        for place, want in (("invite", "private"), ("invite+", "private"), ("unknown", "private"), ("unseen", "unseen"), ("friends+", ""), ("public", ""), ("<b>", ""), (["invite"], ""), ({}, ""), (None, "")):
+            self.desk.beat(1, {**GOOD, "place": place})
+            self.assertEqual(self.desk.state()["cameras"][0]["private"], want, place)
+        self.desk.beat(1, {**GOOD, "place": "invite"})
+        self.assertTrue(self.desk.events[0]["alert"])
+        self.desk.take("cam/1", "")                  # the owner's yes holds, and so does taking it off
+        self.desk.off(feed="cam/1")
+        self.assertEqual(self.on_disk(), {})
+        self.desk.beat(1, {**GOOD, "state": "idle", "place": "invite"})
+        self.assertEqual(self.desk.state()["cameras"][0]["private"], "")
+
+
+class Passengers(DeskCase):
+    """The number of people that the programs count in their instances. A and B are two instances, scrambled."""
+    A, B = "a" * 16, "b" * 16
+
+    def setUp(self):
+        super().setUp()
+        for n in range(1, 13):
+            self.desk.hello(n, {})
+
+    def aboard(self, n, number, ride=A, desk=None):
+        (desk or self.desk).beat(n, {**GOOD, "aboard": number, **({} if number is None else {"ride": ride})})
+
+    def file(self, desk=None):
+        (desk or self.desk).count()
+        with open(os.path.join(self.run_dir, "passengers.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def sums(self, desk=None):
+        p = (desk or self.desk).state()["passengers"]
+        return p["aboard"], p["instances"]
+
+    def test_two_cameras_in_one_instance_count_once(self):
+        self.aboard(1, 30)
+        self.aboard(2, 32)
+        self.aboard(3, 20, self.B)
+        self.assertEqual(self.sums(), (52, 2))
+        self.time.t += 10
+        self.aboard(1, 29)
+        self.assertEqual(self.sums(), (52, 2))       # 32 is 10 s old
+        self.time.t += 6
+        self.aboard(3, 20, self.B)
+        self.assertEqual(self.sums(), (49, 2))       # now it is too old, 29 is not
+        self.aboard(1, 5, self.B)                    # moved over: gone from the first instance at once
+        self.assertEqual(self.sums(), (52, 2))
+
+    def test_silence_a_reconnect_and_late_news(self):
+        self.aboard(1, 30)
+        self.time.t += 44
+        self.assertEqual(self.sums(), (30, 1))
+        self.desk.hello(1, {})                       # back again, the program still reads its log
+        self.desk.beat(1, GOOD)
+        self.assertEqual(self.sums(), (30, 1))
+        self.aboard(1, 31)
+        self.assertEqual(self.sums(), (31, 1))
+        self.time.t += 45
+        self.assertEqual(self.sums(), (0, 0))
+        self.aboard(1, 12)                           # very late, but true again
+        self.assertEqual(self.sums(), (12, 1))
+        self.aboard(1, None)                         # VRChat closed, or switched off by its owner
+        self.assertEqual(self.sums(), (0, 0))
+
+    def test_what_is_not_a_number_is_none(self):
+        for bad in (True, 101, -1, 3.0, 1e999, "7", [5], {}, 10 ** 400, float("nan")):
+            self.aboard(1, 30)
+            self.aboard(1, bad)
+            self.assertEqual(self.sums(), (0, 0), bad)
+        for ride in (None, 5, "", "A" * 16, "a" * 15, "a" * 17, "a" * 16 + "\n", "\u0661" * 16, ["a"] * 16):
+            self.aboard(1, 30)
+            self.aboard(1, 30, ride)
+            self.assertEqual(self.sums(), (0, 0), ride)
+
+    def test_one_guest_adds_100_at_most(self):
+        self.aboard(2, 40, self.B)
+        for i in range(500):                         # a new instance in every beat
+            self.aboard(1, 100, f"{i:016x}")
+            self.time.t += 2
+            if i % 20 == 0:
+                self.aboard(2, 40, self.B)
+            self.desk.count()
+            self.assertLessEqual(self.sums()[0], 140)
+        d = self.file()
+        self.assertEqual((d["peak"], d["total_rides"]), (140, 1))    # only the one that lasted
+
+    def test_left_out_by_the_director(self):
+        self.aboard(1, 100)
+        self.aboard(2, 20, self.B)
+        self.desk.set_camera(1, {"n": 1, "counts": False})
+        self.assertEqual(self.sums(), (20, 1))
+        c = self.desk.state()["cameras"][0]
+        self.assertEqual((c["aboard"], c["counts"]), (100, False))
+        self.assertIn("left out", self.desk.events[0]["text"])
+        for nonsense in (None, 0, "no", [False]):
+            self.desk.set_camera(2, {"counts": nonsense})
+        self.desk = self.make()                      # the choice survives a restart
+        self.assertEqual([c["counts"] for c in self.desk.state()["cameras"][:2]], [False, True])
+        self.desk.set_camera(1, {"counts": True})
+        self.desk.hello(1, {})
+        self.aboard(1, 50)
+        self.assertEqual(self.sums(), (50, 1))
+        self.desk.set_camera(1, {"enabled": False})  # a ticket that is switched off counts nothing
+        self.assertEqual(self.sums(), (0, 0))
+
+    def test_thrown_out_and_the_next_one(self):
+        key = "ab" * 32
+        code = self.desk.join({"key_sha256": guests.hashed(key), "name": "Mina"}, "x")["code"]
+        self.desk.answer_request(code, True)
+        self.desk.beat(13, GOOD)
+        self.aboard(13, 60)
+        self.desk.set_camera(13, {"counts": False})
+        self.desk.set_camera(13, {"counts": True})
+        self.assertEqual(self.sums(), (60, 1))
+        self.desk.throw_out(13)
+        self.assertEqual(self.sums(), (0, 0))
+
+    def test_file_for_the_screen(self):
+        path = os.path.join(self.run_dir, "passengers.json")
+        self.aboard(1, 30)
+        self.desk.count()
+        self.assertFalse(os.path.exists(path))       # just started: the cameras are still coming back
+        written, real = [], self.desk.put
+        self.desk.put = lambda name, text, folder=None: (written.append(self.time.t) if name == "passengers.json" else None, real(name, text, folder))
+        for i in range(400):
+            self.time.t += 0.25
+            if i % 8 == 0:
+                self.aboard(1, 30 if i < 200 else 30 + i % 7)
+                self.aboard(2, 20, self.B)
+            self.desk.count()
+        gaps = [b - a for a, b in zip(written, written[1:])]
+        self.assertGreaterEqual(min(gaps), 2)
+        self.assertLessEqual(max(gaps), 10.25)       # also without any change, far below the 60 s of the screen
+        d = self.file()
+        self.assertEqual(set(d), {"aboard", "instances", "peak", "total_rides", "at"})
+        self.assertEqual({type(v) for v in d.values()}, {int})
+        self.assertEqual((d["instances"], d["total_rides"]), (2, 2))
+        self.assertLessEqual(abs(d["at"] - self.time.wall()), 11)
+        self.assertEqual(os.listdir(self.run_dir).count("passengers.json.tmp"), 0)
+
+    def test_full_disk_stops_nothing(self):
+        self.time.t += 30
+
+        def full(*_):
+            raise OSError(28, "No space left on device")
+        self.desk.put = full
+        self.aboard(1, 30)
+        self.desk.count()
+        self.assertEqual(self.sums(), (30, 1))
+
+    def test_restart_keeps_the_peak(self):
+        self.time.t += 30
+        self.aboard(1, 30)
+        self.aboard(2, 40, self.B)
+        self.assertEqual(self.file()["peak"], 70)
+        self.time.t += 5
+        new = self.make()
+        self.assertNotEqual(new.ride_key, self.desk.ride_key)
+        self.aboard(1, 30, desk=new)                 # still scrambled with the old key: not counted
+        self.assertEqual(self.sums(new), (0, 0))
+        self.aboard(1, 30, "c" * 16, new)
+        self.assertEqual(self.sums(new), (30, 1))
+        self.assertEqual(self.file(new)["aboard"], 70)       # not written yet, the screen has the old number
+        self.time.t += 16
+        self.aboard(1, 31, "c" * 16, new)
+        d = self.file(new)
+        self.assertEqual((d["aboard"], d["peak"]), (31, 70))
+
+    def test_peak_starts_anew_on_the_31st(self):
+        self.time = Time(cameras.PEAK_FROM - 60.0)
+        self.desk = self.make()
+        self.desk.hello(1, {})
+        self.time.t = 30
+        self.aboard(1, 90)
+        self.assertEqual(self.file()["peak"], 90)
+        self.time.t = 59
+        self.aboard(1, 12)
+        self.assertEqual(self.file()["peak"], 90)
+        for restart in (False, True):                # with and without a restart in that moment
+            desk = self.make() if restart else self.desk
+            desk.hello(1, {})
+            self.time.t += 30
+            self.aboard(1, 12, desk=desk)
+            self.assertEqual(self.file(desk)["peak"], 12)
+
+    def test_damaged_file(self):
+        for text in ("", "[]", "{", '{"peak": "x"}', '{"peak": 99, "at": null}', '{"peak": 1e999, "at": 1}', "\x00" * 9000, "[" * 4000):
+            with open(os.path.join(self.run_dir, "passengers.json"), "w") as f:
+                f.write(text)
+            self.assertLessEqual(self.make().peak, 2000, text[:20])
+
+    def test_files_of_the_version_before(self):
+        self.desk.set_camera(1, {"caption": "Roof"})
+        path = os.path.join(self.run_dir, "guests.json")
+        with open(path, encoding="utf-8") as f:
+            old = json.load(f)
+        for c in old["cameras"].values():
+            del c["counts"]
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(old, f)
+        new = self.make()
+        self.assertEqual((new.cameras[1].caption, new.cameras[1].counts), ("Roof", True))
+        self.assertFalse(os.path.exists(path + ".bad"))
+
+    def test_program_of_the_version_before(self):
+        before = self.desk.beat(1, GOOD)
+        self.assertEqual({"tally", "message", "take_photo", "preview", "ai", "midnight"} - set(before), set())
+        self.assertEqual(self.sums(), (0, 0))
+        self.assertIsNone(self.desk.state()["cameras"][0]["aboard"])
+
+    def test_nobody_learns_the_instances(self):
+        self.time.t += 100
+        self.aboard(1, 30, "0123456789abcdef")
+        self.desk.save()
+        self.assertEqual(self.desk.beat(1, GOOD)["passengers"], {"key": self.desk.ride_key, "host": "camera.example.org"})
+        kept = json.dumps(self.desk.state()) + json.dumps(self.file()) + said.getvalue()
+        for name in ("guests.json", "cameras_state.json"):
+            with open(os.path.join(self.run_dir, name), encoding="utf-8") as f:
+                kept += f.read()
+        self.assertNotIn("0123456789abcdef", kept)
+        self.assertNotIn(self.desk.ride_key, kept)
+
+
 class VideoDoor(DeskCase):
     """video_server.Door against a pretend control API."""
 
@@ -843,8 +1121,8 @@ class VideoDoor(DeskCase):
         for n, k, path in ((13, KEYS["cameras"][0]["key"], None), (1, key, None), (13, key, "cam/1"), (13, key, "live"), (13, key, "cam/14"), (13, "", None)):
             self.assertIsNone(send(n, k, path))
         self.mtx.calls.clear()
-        self.door.sync()                             # nothing to do: two questions, no changes
-        self.assertEqual([m for m, _ in self.mtx.calls], ["GET", "GET"])
+        self.door.sync()                             # nothing to do: three questions, no changes
+        self.assertEqual([m for m, _ in self.mtx.calls], ["GET", "GET", "GET"])
         self.assertEqual(len(self.mtx.sessions), 2)
 
     def test_thrown_out_is_cut_at_once_and_the_next_one_is_not(self):
@@ -874,6 +1152,26 @@ class VideoDoor(DeskCase):
         self.door.sync()
         self.assertTrue(self.mtx.may_publish("cam3", KEYS["cameras"][2]["key"], "cam/3"))
         self.assertEqual(len(self.mtx.users), 12)    # "any" and eleven cameras
+
+    def test_sound_goes_by_the_senders_clock(self):
+        said = []
+        self.door.log = said.append
+        for _ in range(2):                           # the second time after a restart of MediaMTX, which forgets it
+            self.mtx.calls.clear()
+            self.door.sync()
+            self.assertIs(self.mtx.clocks, True)
+            did = [m for m, _ in self.mtx.calls if m != "GET"]
+            self.assertEqual((did[0], did.count("PATCH")), ("PATCH", 1))              # it cuts whoever sends: before anybody is let in
+            self.assertTrue(self.mtx.publish("cam1", KEYS["cameras"][0]["key"], "cam/1"))
+            self.door.sync()
+            self.assertEqual(len(self.mtx.sessions), 1)
+            self.mtx.restart()
+        self.mtx.clocks = None                       # a config without the cameras' paths: everything else goes on
+        for _ in range(2):
+            self.door.sync()
+        self.assertTrue(self.mtx.may_publish("cam1", KEYS["cameras"][0]["key"], "cam/1"))
+        self.assertEqual(sum("0.2 s off" in x for x in said), 1)
+        self.assertEqual((video_server.CAMERAS, urllib.parse.quote(video_server.CAMERAS, safe="")), (mediamtx_config.CAMERAS, pretend_mediamtx.CAMERAS))
 
     def test_strange_users_are_put_right(self):
         self.door.sync()
@@ -949,7 +1247,7 @@ class Settings(Case):
 
     def test_nothing_private_in_the_source(self):
         for folder, _, files in os.walk(TOP):
-            for name in files if "__pycache__" not in folder else ():
+            for name in files if "__pycache__" not in folder and os.path.basename(folder) != "shots" else ():
                 if name in ("site.conf", "cameras.json", "guests.json", "publish_key", "ai_key", "ai_ledger.json"):
                     continue
                 with open(os.path.join(folder, name), encoding="utf-8") as f:
@@ -1032,6 +1330,8 @@ class WebCase(Case):
         with open(os.path.join(TOP, "director.html"), encoding="utf-8") as f:
             page = f.read()
         self.desk = cameras.Desk(self.run_dir, KEYS, STOPS, rtsp=RTSP)
+        for c in self.desk.cameras.values():         # as if they had all said hello
+            c.version = "1.0.0-beta.2"
         self.server = cameras.Server(0, self.desk, KEYS, page)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
@@ -1076,14 +1376,14 @@ class WebCase(Case):
     def new_guest(self, i=1, ip=None, **more):
         key = secrets.token_hex(32)
         code, d = self.ask("POST", "/cam/join", {"key_sha256": hashlib.sha256(key.encode()).hexdigest(), "name": f"Guest {i}", "place": "Bar", "note": "hi",
-                                                 "program": "0.2", **more}, ip=ip or f"192.0.2.{i}")
+                                                 "program": "1.0.0-beta.2", **more}, ip=ip or f"192.0.2.{i}")
         self.assertEqual((code, d.get("state")), (200, "waiting"), d)
         return key, d["code"]
 
 
 class Web(WebCase):
     def test_whole_evening(self):
-        code, d = self.ask("POST", "/cam/api/hello", {"instance": "Tokyo\nbar <b>", "operator": "M", "version": "1"}, self.ticket(3))
+        code, d = self.ask("POST", "/cam/api/hello", {"instance": "Tokyo\nbar <b>", "operator": "M", "version": "1.0.0-beta.2"}, self.ticket(3))
         self.assertEqual((code, d["n"], d["user"], d["rtsp"]), (200, 3, "cam3", "rtsp://camera.example.org:554/cam/3"))
         code, d = self.ask("POST", "/cam/api/beat", GOOD, self.ticket(3))
         self.assertEqual((code, d["tally"], d["take_photo"]), (200, "ready", 0))
@@ -1117,6 +1417,49 @@ class Web(WebCase):
         self.assertEqual(self.ask("POST", "/cam/api/off", {}, self.director)[0], 200)
         for k in [KEYS["director"]] + [c["key"] for c in KEYS["cameras"]]:
             self.assertNotIn(k, said.getvalue())
+
+    def test_passengers_over_the_web(self):
+        code, d = self.ask("POST", "/cam/api/hello", {"instance": "Bar", "version": "1.0.0-beta.2"}, self.ticket(3))
+        self.assertEqual((code, d["passengers"]["host"], len(d["passengers"]["key"])), (200, "camera.example.org", 32))
+        ride = {"ride": "ab" * 8}
+        for aboard, want in ((32, 32), (101, None), ("1e999", None), ("9" * 3000, None), (12, 12), ("null", None)):
+            body = json.dumps({**GOOD, **ride})[:-1] + f', "aboard": {aboard}}}'
+            self.assertEqual(self.ask("POST", "/cam/api/beat", body, self.ticket(3))[0], 200)
+            self.assertEqual(self.ask("GET", "/cam/api/state", auth=self.director)[1]["cameras"][2]["aboard"], want)
+        self.assertEqual(self.ask("POST", "/cam/api/beat", {**GOOD, "aboard": 9, **ride}, "Ticket 3-WRONG")[0], 401)
+        self.assertEqual(self.ask("POST", "/cam/api/beat", {**GOOD, "aboard": 9, "ride": "a" * 5000}, self.ticket(3))[0], 413)
+        self.assertEqual(self.ask("POST", "/cam/api/camera", {"n": 3, "counts": False}, self.ticket(3))[0], 401)
+        self.assertFalse(self.ask("POST", "/cam/api/camera", {"n": 3, "counts": False}, self.director)[1]["cameras"][2]["counts"])
+
+    def test_a_program_that_is_too_old(self):
+        for version, code in (("1.0.0-beta.2", 200), ("1.0.0-beta.10", 200), ("1.0.0", 426), ("1.0.1", 200), ("1.0.1-beta.1", 200), ("2.0.0", 200), ("1.0.0-beta.1", 426),
+                              ("0.9.9", 426), ("1.0.0-alpha.9", 426), ("", 426), (None, 426), (2, 426), ("PlatformCamera 1.0.0", 426), ("1.0.0-beta.2 x", 426), ("9" * 3000, 426)):
+            got, d = self.ask("POST", "/cam/api/hello", {"instance": "Bar", "version": version}, self.ticket(3), ip=f"192.0.2.{len(str(version)) % 200}")
+            self.assertEqual(got, code, version)
+            self.server.limits.levels.clear()
+            if code == 426:
+                self.assertIn("download the new version", d["error"])
+        self.assertEqual(self.desk.cameras[3].version, "2.0.0")
+        self.desk.cameras[4].version = "1.0.0-beta.1"          # known from before a restart, says no hello
+        for method, what, body in (("POST", "beat", GOOD), ("PUT", "preview", JPEG), ("PUT", "photo", BIG_PNG)):
+            self.assertEqual(self.ask(method, "/cam/api/" + what, body, self.ticket(4))[0], 426, what)
+        got, d = self.ask("POST", "/cam/join", {"key_sha256": guests.hashed("a" * 64), "name": "Mina", "program": "PlatformCamera 1.0.0"})
+        self.assertEqual(got, 400)                             # beta 1 shows the sentence for a 400, unless "name" is in it
+        self.assertIn("download the new version", d["error"])
+        self.assertNotIn("name", d["error"])
+        self.assertFalse(self.desk.book.entries)
+
+    def test_paused_over_the_web(self):
+        self.ask("POST", "/cam/api/beat", GOOD, self.ticket(3))
+        self.assertEqual(self.ask("PUT", "/cam/api/preview", JPEG, self.ticket(3))[0], 200)
+        self.ask("POST", "/cam/api/take", {"feed": "cam/3", "caption": "", "seen": None}, self.director)
+        self.assertEqual(self.ask("POST", "/cam/api/beat", {**GOOD, "pause": True}, self.ticket(3))[1]["tally"], "next")
+        with open(os.path.join(self.run_dir, "live.json")) as f:
+            self.assertEqual(f.read(), '{"shut": ["cam/3"]}')
+        self.assertEqual(self.ask("PUT", "/cam/api/preview", JPEG, self.ticket(3))[0], 200)
+        self.assertEqual(self.ask("GET", "/cam/api/preview/3", auth=self.director)[0], 404)
+        self.assertEqual(self.ask("PUT", "/cam/api/photo", BIG_PNG, self.ticket(3))[0], 409)
+        self.assertEqual(self.ask("POST", "/cam/api/take", {"feed": "cam/3", "caption": "", "seen": None}, self.director)[0], 409)
 
     def test_wrong_keys(self):
         key3, key4 = KEYS["cameras"][2]["key"], KEYS["cameras"][3]["key"]
@@ -1289,7 +1632,7 @@ class Web(WebCase):
         c, d = self.ask("GET", path, auth=me)
         self.assertEqual((c, d["state"], d["n"], d["rtsp"], d["user"]), (200, "accepted", 13, RTSP + "/cam/13", "cam13"))
         ticket = f"Ticket 13-{key}"
-        self.assertEqual(self.ask("POST", "/cam/api/hello", {"instance": "Now rude", "operator": "Somebody famous"}, ticket)[1]["user"], "cam13")
+        self.assertEqual(self.ask("POST", "/cam/api/hello", {"instance": "Now rude", "operator": "Somebody famous", "version": "1.0.0-beta.2"}, ticket)[1]["user"], "cam13")
         self.assertEqual(self.ask("POST", "/cam/api/beat", GOOD, ticket)[1]["tally"], "ready")
         self.assertEqual(self.ask("PUT", "/cam/api/photo", BIG_PNG, ticket)[0], 200)
         s = self.ask("POST", "/cam/api/take", {"feed": "cam/13", "caption": "", "seen": None}, self.director)[1]
@@ -1322,26 +1665,26 @@ class Web(WebCase):
     def test_join_limits(self):
         for i in range(3):
             self.new_guest(3, ip="198.51.100.60")
-        c, d = self.ask("POST", "/cam/join", {"key_sha256": secrets.token_hex(32), "name": "x"}, ip="198.51.100.60")
+        c, d = self.ask("POST", "/cam/join", {"key_sha256": secrets.token_hex(32), "name": "x", "program": "1.0.0-beta.2"}, ip="198.51.100.60")
         self.assertEqual((c, d["error"]), (429, "There are already 3 open requests from your address"))
         for i in range(3):                           # one IPv6 connection has many networks
             self.new_guest(3, ip=f"2001:db8:7:{i}::1")
-        self.assertEqual(self.ask("POST", "/cam/join", {"key_sha256": secrets.token_hex(32), "name": "x"}, ip="2001:db8:7:9::5")[0], 429)
-        codes = [self.ask("POST", "/cam/join", {"key_sha256": "no"}, ip="198.51.100.61")[0] for _ in range(12)]
+        self.assertEqual(self.ask("POST", "/cam/join", {"key_sha256": secrets.token_hex(32), "name": "x", "program": "1.0.0-beta.2"}, ip="2001:db8:7:9::5")[0], 429)
+        codes = [self.ask("POST", "/cam/join", {"key_sha256": "no", "program": "1.0.0-beta.2"}, ip="198.51.100.61")[0] for _ in range(12)]
         self.assertEqual((codes[:10], codes[-1]), ([400] * 10, 429))
         for bad in ({"key_sha256": secrets.token_hex(32)}, {"key_sha256": secrets.token_hex(32).upper(), "name": "x"}, {"key_sha256": secrets.token_hex(32), "name": " \n\u200b"},
                     {"key_sha256": ["x"], "name": "x"}, {"key_sha256": secrets.token_hex(32), "name": {}}, {"key_sha256": secrets.token_hex(32), "name": "NEON-OWL-42"}):
-            self.assertEqual(self.ask("POST", "/cam/join", bad, ip="198.51.100.62")[0], 400, bad)
+            self.assertEqual(self.ask("POST", "/cam/join", {"program": "1.0.0-beta.2", **bad}, ip="198.51.100.62")[0], 400, bad)
         self.assertEqual(self.ask("POST", "/cam/join", {"name": "x" * 2100}, ip="198.51.100.63")[0], 413)
-        self.assertEqual(self.ask("POST", "/cam/join", {"key_sha256": secrets.token_hex(32), "name": "x"}, ip="198.51.100.63", headers=[("Origin", "https://evil.example")])[0], 403)
+        self.assertEqual(self.ask("POST", "/cam/join", {"key_sha256": secrets.token_hex(32), "name": "x", "program": "1.0.0-beta.2"}, ip="198.51.100.63", headers=[("Origin", "https://evil.example")])[0], 403)
         for method in ("GET", "PUT", "DELETE"):
             self.assertEqual(self.ask(method, "/cam/join", ip="198.51.100.64", headers=[("Content-Length", "0")])[0], 405)
         n = len(self.desk.book.waiting())
         for i in range(guests.OPEN_ALL - n):
             self.new_guest(i, ip=f"203.0.113.{i + 100}")
-        self.assertIn("Too many people", self.ask("POST", "/cam/join", {"key_sha256": secrets.token_hex(32), "name": "x"}, ip="198.51.100.65")[1]["error"])
+        self.assertIn("Too many people", self.ask("POST", "/cam/join", {"key_sha256": secrets.token_hex(32), "name": "x", "program": "1.0.0-beta.2"}, ip="198.51.100.65")[1]["error"])
         self.assertEqual(self.ask("POST", "/cam/api/door", {"open": False, "refuse_all": True}, self.director)[1]["requests"], [])
-        self.assertEqual(self.ask("POST", "/cam/join", {"key_sha256": secrets.token_hex(32), "name": "x"}, ip="198.51.100.66")[0], 403)
+        self.assertEqual(self.ask("POST", "/cam/join", {"key_sha256": secrets.token_hex(32), "name": "x", "program": "1.0.0-beta.2"}, ip="198.51.100.66")[0], 403)
         self.assertEqual(self.ask("POST", "/cam/api/door", {"open": True}, self.director)[1]["door"], True)
 
     def test_a_program_that_asks_too_often(self):
@@ -1372,7 +1715,7 @@ class Web(WebCase):
             self.assertIn(b" 401 ", s.recv(4000).split(b"\r\n")[0])
         self.assertEqual(self.desk.photos, [])
         self.assertEqual(self.ask("GET", "/cam/join/" + code, auth="Guest " + key)[1], {"state": "gone", "message": "The owner has removed this camera"})
-        c, d = self.ask("POST", "/cam/join", {"key_sha256": hashlib.sha256(key.encode()).hexdigest(), "name": "x"}, ip="198.51.100.80")
+        c, d = self.ask("POST", "/cam/join", {"key_sha256": hashlib.sha256(key.encode()).hexdigest(), "name": "x", "program": "1.0.0-beta.2"}, ip="198.51.100.80")
         self.assertEqual(c, 409)
 
     def test_one_address_cannot_take_every_place(self):
@@ -1783,13 +2126,13 @@ class LiveSource(Case):
         size, rate, seconds = {"ok": ("1920x1080", 60, 7), "small": ("1280x720", 30, 20), "long": ("1280x720", 30, 120), "huge": ("3840x2160", 120, 4), "fast": ("1280x720", 120, 7)}[name]
         if not os.path.exists(path):
             subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", f"testsrc2=s={size}:r={rate}", "-f", "lavfi", "-i", "sine", "-t", str(seconds),
-                            "-c:v", "libx264", "-preset", "ultrafast", "-g", str(rate), "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", path], check=True, timeout=60)
+                            "-c:v", "libx264", "-preset", "ultrafast", "-g", str(rate), "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", path], check=True, timeout=100)       # 4K takes the server a minute
         return path
 
-    def cameras_send(self, file):
-        """A pretend RTSP server that plays the file. Returns its port and what makes it hang up."""
+    def cameras_send(self, file, wrong=0):
+        """A pretend RTSP server that plays the file, its sound's clock `wrong` seconds off. Returns its port and what makes it hang up."""
         port = free_port()
-        server = subprocess.Popen([sys.executable, os.path.join(TOP, "tests", "pretend_rtsp.py"), str(port), file],
+        server = subprocess.Popen([sys.executable, os.path.join(TOP, "tests", "pretend_rtsp.py"), str(port), file, str(wrong)],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
         def hang_up():
@@ -1816,13 +2159,34 @@ class LiveSource(Case):
         port = free_port()
         stop, playing = threading.Event(), []
 
-        def nginx():
-            for _ in range(visits):
-                if not stop.is_set():
-                    p = subprocess.Popen(["ffmpeg", "-nostdin", "-loglevel", "quiet", "-re", "-i", play, "-c", "copy",
-                                          "-f", "flv", "-listen", "1", f"rtmp://127.0.0.1:{port}/PRIVATENAME/test"])
-                    playing.append(p)
-                    p.wait()
+        def pump(a, b):
+            try:
+                while d := a.recv(65536):
+                    b.sendall(d)
+            except OSError:
+                pass
+            for x in (a, b):
+                try:
+                    x.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+        def nginx():                                 # its door is open all the time, as the real one's; behind it a new ffmpeg for each visitor
+            with socket.create_server(("127.0.0.1", port)) as door:
+                for _ in range(visits):
+                    visitor, inner = door.accept()[0], free_port()
+                    if stop.is_set():
+                        return visitor.close()
+                    playing.append(subprocess.Popen(["ffmpeg", "-nostdin", "-loglevel", "quiet", "-re", "-i", play, "-c", "copy",
+                                                     "-f", "flv", "-listen", "1", f"rtmp://127.0.0.1:{inner}/PRIVATENAME/test"]))
+                    for _ in range(100):
+                        try:
+                            player = socket.create_connection(("127.0.0.1", inner))
+                            break
+                        except OSError:
+                            time.sleep(0.1)
+                    for x in ((visitor, player), (player, visitor)):
+                        threading.Thread(target=pump, args=x, daemon=True).start()
         if play:
             threading.Thread(target=nginx, daemon=True).start()
             time.sleep(1)
@@ -1833,6 +2197,11 @@ class LiveSource(Case):
             r = subprocess.run([shutil.which("bash"), os.path.join(TOP, "live_source.sh"), *args], env=env, capture_output=True, text=True, timeout=60)
         finally:
             stop.set()
+            if play:
+                try:
+                    socket.create_connection(("127.0.0.1", port), 1).close()     # so that nobody waits at the door for ever
+                except OSError:
+                    pass
             [p.kill() for p in playing]
         self.assertNotIn("PRIVATENAME", r.stderr + r.stdout)
         try:
@@ -1860,6 +2229,15 @@ class LiveSource(Case):
         code, note = self.obs("obs", "check")
         self.assertEqual((code, note["reason"]), (3, "OBS is not sending a picture"))
 
+    def test_a_guest_whose_clock_is_far_off(self):
+        """Else ffmpeg would fill an hour with pictures."""
+        port, _ = self.cameras_send(self.clip("small"), 3600)
+        with unittest.mock.patch.dict(os.environ, {"RTSP_PORT": str(port)}):
+            code, note = self.obs("cam/20", "1280", "460")
+        self.assertEqual((code, note), (4, None))
+        with open(os.path.join(self.dir, "run", "source", "cam_20.json")) as f:
+            self.assertRegex(json.load(f)["reason"], r"^The sound and the picture of Camera 20 are 3\d\d\d s apart\.")
+
     def test_a_guest_camera_over_rtsp(self):
         port, hang_up = self.cameras_send(self.clip("long"))
         with unittest.mock.patch.dict(os.environ, {"RTSP_PORT": str(port)}):
@@ -1868,7 +2246,8 @@ class LiveSource(Case):
             enough.start()
             code, _ = self.obs("cam/20", "1280", "460")
             enough.join()
-        self.assertEqual(cameras.image_size(looked), ("jpeg", 320, 180))
+        self.assertEqual((cameras.image_size(looked[0]), len(looked[1])), (("jpeg", 320, 180), video_server.GREY))
+        self.assertGreater(sum(looked[1]) / len(looked[1]), 60)      # testsrc2 is not black
         with open(os.path.join(self.dir, "run", "source", "cam_20.json")) as f:
             note = json.load(f)
         self.assertEqual((code, note["reason"]), (1, "Camera 20 stopped sending"))            # silence for 5 s ends it
@@ -1970,6 +2349,7 @@ class MediaMtx(Case):
         for k in [KEYS["api"]] + [c["key"] for c in KEYS["cameras"]]:
             self.assertNotIn(k, text)
         self.assertIn("apiAddress: 127.0.0.1:9997\n", text)
+        self.assertEqual(text.count("useAbsoluteTimestamp: yes"), 1)
         self.assertRegex(text, r"pass: \"sha256:[A-Za-z0-9+/]{43}=\"")
         try:
             import yaml

@@ -1,14 +1,15 @@
 //! The little lamp next to the clock: hollow when nothing is sent, mint while sending, cream when next, full melon on air.
-//! Left click shows the window; right click offers STOP.
+//! Left click shows the window; right click offers STOP. When the camera was stopped by itself, a Windows notification says so.
 use crate::clock::now;
-use crate::shared::{Shared, Tally};
-use crate::ui::tally;
+use crate::shared::{Card, Shared, Tally};
+use crate::ui::{BACK, stopped, tally};
+use crate::{logln, procs};
 use eframe::egui;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
+use windows::Win32::UI::Shell::{NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, Shell_NotifyIconW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
@@ -39,6 +40,18 @@ fn show(ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
+fn put(to: &mut [u16], text: &str) {
+    to.fill(0);
+    let most = to.len() - 1;
+    for (a, b) in to.iter_mut().zip(text.encode_utf16().take(most)) { *a = b; }
+}
+
+/// What the person must hear even while the window is out of sight.
+fn news(s: &Shared) -> &'static str {
+    let st = s.st();
+    if st.card == Card::Stopped { stopped(st.place).0 } else if st.stopped && st.may() == Some(true) { BACK } else { "" }
+}
+
 pub fn run(s: Arc<Shared>) { unsafe {
     let me = GetModuleHandleW(None).unwrap_or_default();
     let class = WNDCLASSW { lpfnWndProc: Some(on), hInstance: me.into(), lpszClassName: w!("PlatformCameraTray"), ..Default::default() };
@@ -48,23 +61,40 @@ pub fn run(s: Arc<Shared>) { unsafe {
     let mut d = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: h, uID: 1, uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP, uCallbackMessage: CLICK, ..Default::default() };
     let mut shown = None;
     let mut added = false;
+    let mut said = "";
     while !s.stopping() {
         let mut m = MSG::default();
         while PeekMessageW(&mut m, Some(h), 0, 0, PM_REMOVE).as_bool() { if m.message == back { added = false; shown = None; } DispatchMessageW(&m); }
         let wants = s.wants();
-        let lamp = tally(&s.st(), wants, now()).0;
-        if shown != Some((lamp, wants)) || !added {
-            shown = Some((lamp, wants));
-            let tip = match lamp { Tally::Live => "ON AIR: everybody watching sees your instance", Tally::Next => "You are NEXT", Tally::Ready => "Sending to the director, not on air", Tally::Off if wants => "Trying to send", Tally::Off => "Nothing is sent" };
+        let (lamp, paused) = { let st = s.st(); (tally(&st, wants, now()).0, st.stopped || wants && st.may() != Some(true)) };
+        if shown != Some((lamp, wants, paused)) || !added {
+            shown = Some((lamp, wants, paused));
+            let tip = match lamp { Tally::Live => "ON AIR: everybody watching sees your instance", Tally::Next => "You are NEXT", Tally::Ready => "Sending to the director, not on air", Tally::Off if paused => "Paused, nothing is sent", Tally::Off if wants => "Trying to send", Tally::Off => "Nothing is sent" };
             let old = d.hIcon;
             d.hIcon = icon(lamp, wants).unwrap_or_default();
-            d.szTip = [0; 128];
-            for (a, b) in d.szTip.iter_mut().zip(format!("Platform Camera\n{tip}").encode_utf16().take(127)) { *a = b; }
+            put(&mut d.szTip, &format!("Platform Camera\n{tip}"));
             added = Shell_NotifyIconW(if added { NIM_MODIFY } else { NIM_ADD }, &d).as_bool();
             if !old.is_invalid() { let _ = DestroyIcon(old); }
         }
+        let word = news(&s);
+        if word != said {
+            said = word;
+            if !word.is_empty() {
+                logln!("told the person: {word}");
+                procs::restore(std::process::id());
+                if let Some(c) = s.ctx.get() { c.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)); c.request_repaint(); }
+                if !s.args.test.hide { // tests disturb nobody
+                    d.uFlags |= NIF_INFO;
+                    d.dwInfoFlags = NIIF_WARNING;
+                    put(&mut d.szInfoTitle, "Platform Camera");
+                    put(&mut d.szInfo, word);
+                    let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+                    d.uFlags &= !NIF_INFO;
+                }
+            }
+        }
         match CLICKED.swap(0, Ordering::Relaxed) {
-            WM_LBUTTONUP => if let Some(c) = s.ctx.get() { show(c); },
+            WM_LBUTTONUP | NIN_BALLOONUSERCLICK => if let Some(c) = s.ctx.get() { show(c); },
             WM_RBUTTONUP => if let Ok(menu) = CreatePopupMenu() {
                 let _ = AppendMenuW(menu, if wants { MF_STRING } else { MF_STRING | MF_GRAYED }, 1, w!("STOP sending"));
                 let _ = AppendMenuW(menu, MF_STRING, 2, w!("Show the window"));

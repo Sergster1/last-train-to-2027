@@ -3,7 +3,7 @@
 use crate::config::{Ticket, name};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash};
+use windows::Win32::Security::Cryptography::{BCRYPT_HMAC_SHA256_ALG_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash};
 
 /// Who we are to the server. Only `key` is secret.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -42,6 +42,13 @@ pub fn sha256(s: &str) -> Option<String> {
     Some(hex(&out))
 }
 
+/// HMAC-SHA256.
+pub fn sign(key: &str, s: &str) -> Option<String> {
+    let mut out = [0u8; 32];
+    unsafe { BCryptHash(BCRYPT_HMAC_SHA256_ALG_HANDLE, Some(key.as_bytes()), s.as_bytes(), &mut out).ok().ok()? };
+    Some(hex(&out))
+}
+
 pub fn code_ok(c: &str) -> bool {
     let p: Vec<&str> = c.split('-').collect();
     let word = |w: &str| (3..=6).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_uppercase());
@@ -49,7 +56,7 @@ pub fn code_ok(c: &str) -> bool {
 }
 
 pub fn request(key: &str, operator: &str, place: &str) -> Option<Value> {
-    Some(json!({"key_sha256": sha256(key)?, "name": name(operator, 24), "place": name(place, 40), "note": "", "program": format!("PlatformCamera {}", crate::VERSION).chars().take(20).collect::<String>()}))
+    Some(json!({"key_sha256": sha256(key)?, "name": name(operator, 24), "place": name(place, 40), "note": "", "program": crate::VERSION}))
 }
 
 #[derive(Debug, PartialEq)]
@@ -74,7 +81,7 @@ pub fn read(code: u16, v: &Value) -> Answer {
         (_, 403) => Answer::Retry("The director takes no requests at the moment.".into()),
         (_, 429) => Answer::Retry(or("error", "Too many requests just now.")),
         (_, 400) if v["error"].as_str().is_some_and(|e| e.contains("name")) => Answer::Retry("Your name needs at least one letter or number.".into()),
-        (_, 400) => Answer::Retry(or("error", "The server did not understand the request.")),
+        (_, 400 | 426) => Answer::Retry(or("error", "The server did not understand the request.")),
         (_, c) => Answer::Retry(format!("The server answered {c}.")),
     }
 }
@@ -87,6 +94,7 @@ mod tests {
         let (a, b) = (random_key().unwrap(), random_key().unwrap());
         assert!(a != b && a.len() == 64 && a.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
         assert_eq!(sha256("abc").unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(sign("Jefe", "what do ya want for nothing?").unwrap(), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"); // RFC 4231
         let i = Identity { key: a.clone(), n: 17, code: "NEON-OWL-42".into(), ..Default::default() };
         assert!(i.ticket().unwrap().full() == format!("17-{a}"));
         assert!(Identity { key: a.clone(), ..Default::default() }.ticket().is_none());

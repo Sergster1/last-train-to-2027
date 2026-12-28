@@ -90,9 +90,11 @@ fi
 LOOK=(-probesize 5000000 -analyzeduration 4000000)      # shorter sometimes finds the sound and misses the picture
 GONE="$WHO is not sending a picture"
 FOUND=$(nice -n 5 timeout 9 ffprobe -v quiet -threads 1 -skip_loop_filter all "${LOOK[@]}" "${IN[@]}" \
-  -show_entries stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate -of compact=p=0)
-FOUND=${FOUND//$'\r'/} VIDEO=
-while IFS= read -r line; do [[ -z $VIDEO && $line == *codec_type=video* ]] && VIDEO="|$line|"; done <<< "$FOUND"
+  -show_entries stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,start_time -of compact=p=0)
+FOUND=${FOUND//$'\r'/} VIDEO= AUDIO=
+while IFS= read -r line; do
+  [[ -z $VIDEO && $line == *codec_type=video* ]] && VIDEO="|$line|"; [[ -z $AUDIO && $line == *codec_type=audio* ]] && AUDIO="|$line|"
+done <<< "$FOUND"
 [ -n "$VIDEO" ] || fail 3 "$GONE"
 get() {  # variable, name
   local rest=; [[ $VIDEO == *"|$2="* ]] && { rest=${VIDEO#*"|$2="}; rest=${rest%%|*}; }
@@ -113,6 +115,14 @@ if [ $fps -gt $((MAX_FPS + (${#FEED} > 3 ? 15 : 2))) ]; then
 fi
 get codec codec_name
 [ "$codec" = h264 ] || fail 4 "$WHO sends $codec video. The server only takes H.264 (x264 or NVENC H.264)."
+# The sender's own clock says which sound belongs to which picture (useAbsoluteTimestamp, see mediamtx_config.py). Normally the first sound
+# and the first whole picture are less than 2 s apart. A clock that is wrong by minutes would make ffmpeg fill the gap with pictures.
+if [[ $VIDEO =~ \|start_time=(-?[0-9]+)\. ]]; then
+  gap=${BASH_REMATCH[1]}
+  if [[ $AUDIO =~ \|start_time=(-?[0-9]+)\. ]]; then
+    gap=$((gap - BASH_REMATCH[1])); [ ${gap#-} -le 5 ] || fail 4 "The sound and the picture of $WHO are ${gap#-} s apart. Stop sending and start again."
+  fi
+fi
 if [ "$W" = check ]; then note ok "$WHO sends ${w}x$h at $fps fps"; exit 0; fi
 
 # ---- one ffmpeg, two outputs that start at the same instant
@@ -122,6 +132,7 @@ if [ "$W" = check ]; then note ok "$WHO sends ${w}x$h at $fps fps"; exit 0; fi
 # Without output_corrupt nothing grey is shown while waiting for the first key frame.
 # fps start_time=0 and aresample first_pts=0 begin both outputs at time zero of the stream; async fills gaps with
 #   silence, so sound and picture cannot drift apart after a hiccup.
+# -dts_error_threshold: a time stamp that suddenly jumps by more than 10 s is not believed.
 THREADS=1; [ $((w * h * fps)) -gt 70000000 ] && THREADS=2          # above about 1080p30 one old core is not enough
 CUT="crop=w='min(iw,2*floor(ih*$W/$H/2))':h='min(ih,2*floor(iw*$H/$W/2))'"
 [ "$PAN" = 0 ] || CUT="$CUT:x='(iw-ow)*($PAN+100)/200':y='(ih-oh)*($PAN+100)/200'"
@@ -129,7 +140,7 @@ SOUND=(); MUTE=; [ -e "$RUN/live_quiet" ] && MUTE=,volume=0     # run/live_quiet
 if [[ $FOUND == *codec_type=audio* ]]; then
   SOUND=(-map 0:a:0 -af "aresample=44100:async=1000:first_pts=0$MUTE" -ac 2 -c:a pcm_s16le -flush_packets 1 -f s16le "${AUDIO_OUT:-pipe:1}")
 fi
-nice -n 2 ffmpeg -hide_banner -nostdin -loglevel error -y -threads $THREADS -max_pixels $((1920 * 1088)) \
+nice -n 2 ffmpeg -hide_banner -nostdin -loglevel error -y -dts_error_threshold 10 -threads $THREADS -max_pixels $((1920 * 1088)) \
   -flags -output_corrupt -skip_loop_filter noref "${LOOK[@]}" "${IN[@]}" \
   -map 0:v:0 -vf "fps=30:start_time=0,$CUT,scale=$W:$H:flags=bilinear,format=yuv420p" -c:v rawvideo -flush_packets 1 \
   -f rawvideo "${VIDEO_OUT:-pipe:3}" "${SOUND[@]}" 2> >(errors) &

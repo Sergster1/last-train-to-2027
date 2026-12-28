@@ -10,9 +10,12 @@ import threading
 import urllib.parse
 import uuid
 
+CAMERAS = "~%5Ecam%2F%28%5B1-9%5D%7C1%5B0-9%5D%7C20%29%24"
+
 
 class Pretend(http.server.ThreadingHTTPServer):
     daemon_threads = True
+    config_has_clocks = False                        # a config from before Dec 28: "useAbsoluteTimestamp" is not in it. None: not even the cameras' paths
 
     def __init__(self, port, password):
         self.login = "Basic " + base64.b64encode(b"desk:" + password.encode()).decode()
@@ -24,7 +27,7 @@ class Pretend(http.server.ThreadingHTTPServer):
     def restart(self):
         """Everything added through the API is forgotten."""
         self.users = {str(uuid.uuid4()): {"user": "any", "pass": "", "ips": [], "permissions": [{"action": "read", "path": "~^(live|radio)$"}]}}
-        self.sessions = {}
+        self.sessions, self.clocks = {}, self.config_has_clocks
 
     def may_publish(self, user, password, path):
         """authenticateInternal, for a visitor."""
@@ -60,6 +63,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 code, out = 401, {"status": "error", "error": "authentication error"}
             elif self.command == "GET" and path == "/v3/config/internal-users/list":
                 code, out = 200, self.page([{"id": i, "pos": n, **u, "pass": u["pass"] and "<redacted>"} for n, (i, u) in enumerate(s.users.items())], query)
+            elif path in ("/v3/config/paths/get/" + CAMERAS, "/v3/config/paths/patch/" + CAMERAS) and s.clocks is not None:
+                if self.command == "PATCH":          # as measured with the real one: a change cuts whoever sends there
+                    s.clocks, s.sessions = json.loads(body)["useAbsoluteTimestamp"], {}
+                code, out = 200, {"useAbsoluteTimestamp": s.clocks} if self.command == "GET" else {"status": "ok"}
             elif self.command == "GET" and path == "/v3/rtsp/sessions/list":
                 code, out = 200, self.page(list(s.sessions.values()), query)
             elif self.command == "POST" and path == "/v3/config/internal-users/add":
@@ -81,7 +88,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    do_GET = do_POST = do_DELETE = do
+    do_GET = do_POST = do_DELETE = do_PATCH = do
 
     @staticmethod
     def page(items, query):

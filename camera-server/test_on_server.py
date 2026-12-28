@@ -98,8 +98,8 @@ def main(folder, mediamtx):
         before, start = eyes.spent(), time.monotonic()
         pictures = [eyes.look(n) for _ in range(5)]
         took, cpu = (time.monotonic() - start) / 5, (eyes.spent() - before) / 5
-        check("this server makes its own previews", all(cameras.image_size(p) == ("jpeg", 320, 180) for p in pictures))
-        print(f"      one preview: {cpu:.2f} s of one core, {took:.1f} s of waiting, {len(pictures[0])} bytes. "
+        check("this server makes its own previews", all(cameras.image_size(p) == ("jpeg", 320, 180) and len(grey) == video_server.GREY for p, grey in pictures))
+        print(f"      one preview: {cpu:.2f} s of one core, {took:.1f} s of waiting, {len(pictures[0][0])} bytes. "
               f"Each of 20 cameras gets one every {max(20, 20 * cpu / video_server.EYES_CPU, 20 * took / video_server.EYES):.0f} s, "
               f"for at most {video_server.EYES_CPU} cores")
 

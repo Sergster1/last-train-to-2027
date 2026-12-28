@@ -34,7 +34,36 @@ p{max-width:62ch}
 #login p{margin-top:14px}
 #login button{width:100%;margin-top:14px;background:var(--cream);border-color:var(--cream);color:var(--navy);font-size:20px}
 
-/* the platform sign: what is on air, what is next */
+/* the automatic director: one line that says what happens, and four buttons */
+#line{font-size:21px;font-weight:700;line-height:1.22;padding:2px 4px 10px;max-width:none}
+#auto.off #line{background:var(--melon);color:var(--navy);border-radius:12px;padding:10px 12px;margin-bottom:10px}
+#waiting{width:100%;min-height:50px;margin-bottom:8px;background:var(--mint);border-color:var(--mint);color:var(--navy)}
+#orders{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+#orders button{min-height:68px;padding:4px 2px;font-size:18px;line-height:1.1}
+#orders small{display:block;font-size:13px;font-weight:500;margin-top:3px}
+#orders [aria-checked=true]{background:var(--mint);border-color:var(--mint);color:var(--navy)}
+#orders [aria-pressed=true]{background:var(--cream);border-color:var(--cream);color:var(--navy)}
+body:not(.hand) .byhand,body.hand .byauto{display:none!important}
+.hide{background:#d8321f;border-color:#ff6d57;color:#fff;font-size:20px;font-weight:700}
+.hide:hover{border-color:#fff}
+.hide:disabled{background:none;border-color:var(--line);color:var(--lilac);opacity:1;font-size:16px}
+/* who is on the screen now, each with its HIDE */
+#now{margin-bottom:20px}
+#nowlist{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(min(48%,230px),1fr))}
+#nowlist .seat{border:2px solid var(--melon);border-radius:14px;overflow:hidden;background:var(--panel);display:flex;flex-direction:column}
+#nowlist .pic{padding:0}#nowlist .pic .badge{font-size:16px;left:5px;top:5px;padding:1px 8px;background:var(--melon);color:var(--navy);border-color:transparent}
+#nowlist b{padding:6px 9px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#nowlist .is{padding:0 9px 6px}
+#nowlist .hide{margin:auto 6px 6px;min-height:60px}
+.acts{display:flex;gap:8px;padding:0 12px 12px}
+.acts .yes{flex:1 1 0;min-height:62px;padding:4px 8px;line-height:1.12;background:var(--cream);border-color:var(--cream);color:var(--navy)}
+.acts .yes:disabled{background:none;border-color:var(--line);color:var(--lilac);opacity:1;font-weight:500}
+.acts .yes.done{color:var(--mint);border-color:transparent}
+.acts .hide{flex:0 0 36%;padding:4px}
+.acts .dots{flex:0 0 52px;padding:0;font-size:22px}
+.card .now{font-weight:600}
+body:not(.hand) .card:not(.open) :is(.meter,.health,.says){display:none}
+
+/* the platform sign, by hand: what is on air, what is next */
 #desk{position:sticky;top:0;z-index:5;background:var(--deep);padding:10px;padding-top:max(10px,env(safe-area-inset-top));box-shadow:0 6px 18px #0008}
 #sign{border-radius:16px;overflow:hidden;background:var(--panel);border:2px solid var(--line)}
 #air,#nextrow{display:grid;grid-template-columns:minmax(0,1fr) 128px;gap:10px;align-items:center;padding:10px 10px 10px 14px}
@@ -106,7 +135,11 @@ body.lost #sign{opacity:.55}
 @media (max-width:559px){
   #grid.dense .card:not(.obs):not(.open){display:grid;grid-template-columns:44% minmax(0,1fr)}
   #grid.dense .card:not(.obs):not(.open) .body{padding:8px 10px;gap:6px}
-  #grid.dense .card:not(.obs):not(.open) :is(.meter,.says,.health,.who,.row button:not(.more,.wallb)){display:none}
+  #grid.dense .card:not(.obs):not(.open) :is(.meter,.says,.health,.row button:not(.more,.wallb)){display:none}
+  .hand #grid.dense .card:not(.obs):not(.open) .who{display:none}
+  #grid.dense .card:not(.obs):not(.open) .who{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #grid.dense .card:not(.obs):not(.open) .body{gap:3px}
+  #grid.dense .card .acts{grid-column:1/-1;padding:8px}
   #grid.dense .card:not(.obs):not(.open) .pic{aspect-ratio:auto;min-height:100%}
   #grid.dense .card:not(.obs):not(.open) .pic img{object-fit:contain}
   #grid.dense .card:not(.obs):not(.open) .pic.on::before,#grid.dense .card:not(.obs):not(.open) .pic.on::after{display:none}
@@ -165,7 +198,7 @@ body.lost #sign{opacity:.55}
 .list{list-style:none;padding:0;margin:0}
 .list li{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)}
 .list button{flex:none;font-size:16px}
-section>h2:not(:first-child),details{margin-top:26px}
+section>h2:not(:first-child),.later,details{margin-top:26px}#times{margin-top:30px}
 summary{min-height:48px;display:flex;align-items:center;cursor:pointer;font-weight:600;color:var(--lilac)}
 #photogrid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr))}
 section>p{margin-bottom:14px}
@@ -189,7 +222,7 @@ dialog{margin:auto;width:min(480px,calc(100vw - 24px));background:var(--panel);c
 dialog::backdrop{background:#0a0d1fd0}
 dialog .row{margin-top:18px}
 .main{background:var(--cream)!important;border-color:var(--cream)!important;color:var(--navy)}
-#toast{position:fixed;z-index:9;left:12px;right:12px;bottom:84px;margin:auto;max-width:560px;background:var(--cream);color:var(--navy);border-radius:14px;
+#toast{position:fixed;z-index:9;left:8px;right:8px;top:8px;margin:auto;max-width:560px;background:var(--cream);color:var(--navy);border-radius:14px;
   padding:14px 14px 14px 18px;display:flex;gap:12px;align-items:center;justify-content:space-between;box-shadow:0 8px 30px #000a;border-left:10px solid var(--melon)}
 #toast button{min-height:48px;background:var(--navy);color:var(--cream)}
 #keys{display:none}
@@ -204,6 +237,9 @@ dialog .row{margin-top:18px}
   #sign #closes button{min-height:48px;font-size:17px}
   #sign.live #airpic{display:block;width:100%;aspect-ratio:1280/460;object-fit:cover;border-radius:8px;background:#0002}
   #route{padding-top:14px;flex-wrap:wrap}
+  #orders{grid-template-columns:1fr 1fr}#orders button{min-height:76px;font-size:22px}#orders small{font-size:15px}
+  #line{font-size:25px;padding-bottom:14px}
+  #sign{margin-top:14px}
   #ticks{display:flex;gap:3px;padding-top:10px}
   #ticks i{flex:1;height:12px;border-radius:2px;background:#fff3}
   #ticks i.past{background:var(--melon)}
@@ -211,7 +247,7 @@ dialog .row{margin-top:18px}
   #work{overflow-y:auto;padding:0 18px 30px}
   #tabs{position:sticky;top:0;margin:0 -18px 16px;border-top:0;border-bottom:2px solid var(--line)}
   #tabs button{min-height:60px}
-  #toast{left:auto;right:20px;bottom:20px}
+  #toast{left:14px;right:auto;top:auto;bottom:14px;width:calc(clamp(330px,34vw,440px) - 30px)}
 }
 @media (min-width:820px) and (max-height:700px){
   #desk{padding:10px}
@@ -237,7 +273,17 @@ dialog .row{margin-top:18px}
 <div id="app" hidden>
   <div id="desk">
     <div id="lost" role="alert" hidden>No contact with the server. What you see may be old.</div>
-    <div id="sign">
+    <div id="auto">
+      <p id="line" class="theirs" role="status"></p>
+      <button id="waiting" class="byauto" hidden></button>
+      <div id="orders">
+        <button id="switch" role="switch">AUTO<small id="switchsays"></small></button>
+        <button id="holdb">HOLD<small id="holdsays"></small></button>
+        <button id="nextb">NEXT<small>change now</small></button>
+        <button id="awayb"><span id="awayword"></span><small id="awaysays"></small></button>
+      </div>
+    </div>
+    <div id="sign" class="byhand">
       <div id="air">
         <div aria-live="polite"><div class="tag" id="airtag"></div><div class="who" id="airwho"></div><div class="what theirs" id="airwhat"></div><div id="airshows"></div></div>
         <img id="airpic" alt="What viewers see">
@@ -252,48 +298,52 @@ dialog .row{margin-top:18px}
     </div>
     <div id="route"><span>Next midnight <b id="stopname"></b></span><b class="num" id="stopin"></b></div>
     <div id="ticks" aria-hidden="true"></div>
-    <p id="keys" class="small">Keys: 1 to 9 line up a camera, 0 OBS, G take, X off air</p>
+    <p id="keys" class="small byhand">Keys: 1 to 9 line up a camera, 0 OBS, G take, X off air</p>
   </div>
   <div id="work">
     <div id="tabs" role="tablist">
       <button role="tab" data-tab="cams">Cameras<i id="askcount" hidden></i></button>
+      <button role="tab" data-tab="hand">By hand</button>
       <button role="tab" data-tab="photos">Photos<i id="photocount" hidden></i></button>
       <button role="tab" data-tab="sound">Sound</button>
-      <button role="tab" data-tab="times">Schedule</button>
     </div>
     <section id="cams">
       <p id="noscreen" class="flag" hidden>The new radio screen is not running, so nothing you take will be seen. Switch the radio on first.</p>
       <p id="novideo" class="flag" hidden>The video server does not answer. Cameras you accept cannot send yet, and nobody can be cut off.</p>
-      <div id="wallbox" hidden>
+      <div id="now" class="byauto" hidden><h2>On the screen now</h2><div id="nowlist"></div></div>
+      <div id="wallbox" class="byhand" hidden>
         <h2>Party wall</h2>
         <p id="wallsays"></p>
         <div id="tiles" role="group" aria-label="Cameras on the wall"></div>
         <div class="row" id="wallrow"></div>
       </div>
-      <div id="asking" hidden>
+      <div id="asking" class="byauto" hidden>
         <h2 id="askinghead"></h2>
         <div id="asklist"></div>
         <button id="askall" hidden></button>
       </div>
-      <div id="aihost" hidden>
+      <div id="aihost" class="byauto" hidden>
         <div><b>AI on the host</b> <span id="aisays" class="num"></span><p id="aiproblem" class="flag" hidden></p></div>
         <button id="aistop"></button>
       </div>
+      <p id="aboard" class="num" hidden></p>
       <div id="find" role="group" aria-label="Find a camera" hidden>
         <input id="search" type="search" placeholder="Search name, place, code" aria-label="Search" autocomplete="off" maxlength="40">
         <div><button data-show="all">All</button><button data-show="sending">Sending now</button><button data-show="party">Party</button><button data-show="concert">Concert</button></div>
       </div>
       <p id="nomatch" class="small" hidden>No camera fits this search.</p>
       <div id="grid"></div>
-      <h2>Not here right now</h2>
+      <div class="byauto">
+      <h2 class="later">Not here right now</h2>
       <ul class="list" id="away"></ul>
-      <h2>What happened</h2>
+      <h2 class="later">What happened</h2>
       <ul class="list" id="events"></ul>
-      <h2>New requests</h2>
+      <h2 class="later">New requests</h2>
       <p id="doorsays" class="small"></p>
       <div class="row" id="door"></div>
-      <h2>This browser</h2>
+      <h2 class="later">This browser</h2>
       <button id="logout">Log out of this browser</button>
+      </div>
     </section>
     <section id="photos" hidden>
       <h2>Photos waiting for you</h2>
@@ -353,7 +403,8 @@ function sure(text, question, fn, cls){          // for what cannot be undone: a
 const pad = n => String(n).padStart(2, "0");
 function span(s){ s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600); return (h ? h + ":" : "") + pad(Math.floor(s / 60) % 60) + ":" + pad(s % 60); }
 const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
-function toast(text){ put($("toasttext"), text); $("toast").hidden = false; }
+let toastTimer = 0;
+function toast(text, brief){ put($("toasttext"), text); $("toast").hidden = false; clearTimeout(toastTimer); if (brief) toastTimer = setTimeout(() => { $("toast").hidden = true; }, brief === true ? 5000 : brief); }
 
 /* ---- server */
 async function call(path, body, raw){
@@ -370,7 +421,7 @@ async function call(path, body, raw){
 function apply(state, turn){ if (turn >= applied) { applied = turn; S = state; heard = Date.now(); draw(); } }
 async function act(path, body){
   const turn = ++asked;
-  try { apply(await call(path, body), turn); return true; }
+  try { const s = await call(path, body); apply(s, turn); if (s.said && s.said.length) toast(s.said.join(". "), true); return true; }
   catch (e) { toast(e.status ? e.message : "That did not reach the server. Try again."); if (e.status === 401) logout(e.message); else poll(); return false; }
 }
 async function poll(){
@@ -402,7 +453,7 @@ async function load(){
   try {
     const url = URL.createObjectURL(await call(path.split("#")[0], null, true)), old = img.src;
     if (img.dataset.path !== path) URL.revokeObjectURL(url);
-    else { img.src = url; if (old) setTimeout(() => URL.revokeObjectURL(old), 500); }
+    else { img.src = url; img.dataset.shown = path; if (S) enable(); if (old) setTimeout(() => URL.revokeObjectURL(old), 500); }
   } catch { if (img.dataset.path === path) img.dataset.path = ""; }
   loading--; load();
 }
@@ -452,36 +503,98 @@ function editCaption(feed){
   });
 }
 
+/* ---- the automatic director */
+const order = (what, more) => act("auto", {do: what, ...more});
+const gone = new Map();                          // feed -> when HIDE was pressed here: its place stays for a moment, so that a second press hits nobody else
+function hideNow(feed){
+  gone.set(feed, Date.now());
+  if (feed === "obs") act("off", {feed}); else order("hide", {n: +feed.slice(4)});
+  draw();
+}
+let moved = 0;
+function approve(feed){                          // only what can be seen, and not a card that has just slid under the finger
+  const c = cards.get(feed), d = cam(feed);
+  if (Date.now() - moved < 700) return toast("The page has just moved. Press again.", true);
+  if (!d || !seen(c, d)) return;
+  c.said = Date.now(); order("board", {n: d.n, on: true, id: d.id});
+}
+const seen = (c, d) => d.ready && d.previewed && d.preview > 0 && (c.img.dataset.shown || "").endsWith(" ours");
+function enable(){ for (const [f, c] of cards) if (cam(f) && c.yes) drawActs(c, cam(f)); }
+function drawActs(c, d){
+  const yes = d.approved ? "\u2713 Approved for tonight" : !d.ready ? "No picture yet" : !seen(c, d) ? "Looking at its picture\u2026" : d.hidden ? "Show again tonight" : "Show this camera tonight";
+  put(c.yes, yes); c.yes.disabled = d.approved || !seen(c, d); c.yes.classList.toggle("done", d.approved);
+  const off = d.hidden && !isOn(d.feed) && !d.approved;
+  c.hide.hidden = !d.approved && !d.hidden && !isOn(d.feed); put(c.hide, off ? "Hidden" : "HIDE NOW"); c.hide.disabled = off;
+}
+function drawAuto(){
+  const a = S.auto, away = a.rest > 60;
+  put($("line"), a.line); $("auto").classList.toggle("off", !a.on || !a.shut);
+  $("waiting").hidden = !a.waiting; put($("waiting"), a.waiting === 1 ? "1 camera waits for your OK" : a.waiting + " cameras wait for your OK");
+  $("switch").setAttribute("aria-checked", a.on); put($("switchsays"), a.on ? "is on" : "is off");
+  $("holdb").setAttribute("aria-pressed", !!a.hold); put($("holdsays"), a.hold ? "on, " + span(a.hold) : "keep these"); $("holdb").disabled = !a.hold && (!a.on || a.manual || !S.on_air);
+  $("nextb").disabled = !a.on || a.manual || !a.shut;
+  put($("awayword"), away ? "TRAIN BACK" : "TRAIN AWAY"); put($("awaysays"), away ? "bring it now" : "all off, 10 min"); $("awayb").setAttribute("aria-pressed", away); $("awayb").disabled = !a.on && !a.manual;
+}
+$("switch").onclick = () => order("auto", {on: !S.auto.on});
+$("holdb").onclick = () => order("hold", {on: !S.auto.hold});
+$("nextb").onclick = () => order("next");
+$("awayb").onclick = () => S.auto.rest > 60 ? order("auto", {on: true}) : order("away");
+$("waiting").onclick = () => { showOnly = "all"; $("search").value = ""; choose("all"); const c = S.cameras.find(c => c.ready && !c.approved && !c.hidden); if (c) cards.get(c.feed).root.scrollIntoView({block: "center"}); };
+const seats = new Map();
+function drawNow(){
+  const on = onAir(), list = [...seats.keys()].filter(f => isOn(f) || Date.now() - (gone.get(f) || 0) < 4000);
+  for (const w of on) if (!list.includes(w.feed)) list.push(w.feed);
+  if (list.join() !== [...seats.keys()].join()) moved = Date.now();
+  for (const [f, s] of seats) if (!list.includes(f)) { if (s.img.src) URL.revokeObjectURL(s.img.src); s.root.remove(); seats.delete(f); }
+  $("now").hidden = !list.length;
+  for (const f of list) {
+    if (!seats.has(f)) {
+      const s = {root: el("div", "seat"), img: el("img"), pic: el("div", "pic"), name: el("b", "theirs"), is: el("span", "small is"), hide: press("HIDE NOW", () => hideNow(f), "hide")};
+      s.img.alt = ""; s.pic.append(s.img, el("div", "badge", short(f))); s.root.append(s.pic, s.name, s.is, s.hide); seats.set(f, s); $("nowlist").append(s.root);
+    }
+    const s = seats.get(f), d = cam(f), w = on.find(w => w.feed === f);
+    put(s.name, (w && w.caption) || (d && (d.guest ? d.guest.name : d.instance)) || nameOf(f));
+    put(s.is, !w ? "leaving the screen" : S.screen && w.screen ? SCREEN[w.screen] || "" : "on air"); put(s.hide, w ? "HIDE NOW" : "Hidden"); s.hide.disabled = !w; s.hide.setAttribute("aria-label", "Hide " + nameOf(f) + " now");
+    s.img.hidden = !(d && d.preview); if (d && d.preview) picture(s.img, "preview/" + d.n + "#" + d.preview + (d.checked ? " ours" : ""));
+  }
+}
+
 /* ---- cards: made once, then only updated, so a button never moves away under a finger */
 const cards = new Map();
 function makeCard(feed){
   const c = {root: el("div", "card"), pic: el("div", "pic"), img: el("img"), none: el("span"), badge: el("div", "badge"), kind: el("div", "kind"), src: el("div", "src", "Preview not checked"), title: el("div", "title"),
-    who: el("div", "small who"), meter: el("div", "meter"), bar: el("div"), health: el("div", "small num health"), flag: el("div", "flag"), says: el("div", "small says"), go: goButton(feed)};
-  const body = el("div", "body"), row = el("div", "row"), more = el("div", "row"), n = feed === "obs" ? 0 : +feed.slice(4);
+    who: el("div", "small who"), meter: el("div", "meter"), bar: el("div"), health: el("div", "small num health"), aboard: el("div", "small num"), flag: el("div", "flag"), says: el("div", "small says"), go: goButton(feed),
+    now: el("div", "now byauto"), had: el("div", "small num byauto"), acts: el("div", "acts byauto")};
+  c.go.classList.add("byhand");
+  const body = el("div", "body"), row = el("div", "row byhand"), more = el("div", "row"), n = feed === "obs" ? 0 : +feed.slice(4);
   c.img.alt = ""; c.img.hidden = true; c.meter.append(c.bar); c.pic.append(c.none, c.img, c.badge, c.kind, c.src);
   c.title.classList.add("theirs"); c.who.classList.add("theirs");
   put(c.badge, n || "OBS");
   c.wall = press("", () => isOn(feed) && S.on_air.wall.length ? act("off", {feed}) : act("wall", S.wall.includes(feed) ? {out: feed} : {add: feed}), "wallb");
-  row.append(c.wall, press("Caption", () => editCaption(feed)));
+  row.append(c.wall); if (!n) row.append(press("Caption", () => editCaption(feed)));
   if (n) {
-    row.append(press("Get a photo", async () => { if (await act("camera", {n, photo: true})) toast("Asked camera " + n + " for a photo. It will appear under Photos."); }),
-      press("More", () => { more.hidden = !more.hidden; c.root.classList.toggle("open", !more.hidden); }, "more"));
+    c.yes = press("", () => approve(feed), "yes"); c.hide = press("HIDE NOW", () => { if (Date.now() - (c.said || 0) > 1000) hideNow(feed); }, "hide");       // a double press on the first must not press the second
+    const open = () => { more.hidden = !more.hidden; c.root.classList.toggle("open", !more.hidden); }, dots = press("\u22ef", open, "dots");
+    dots.setAttribute("aria-label", "More about camera " + n); c.acts.append(c.yes, c.hide, dots); c.hide.setAttribute("aria-label", "Hide camera " + n + " now");
+    row.append(press("More", open, "more"));
+    more.append(press("Caption", () => editCaption(feed)), press("Get a photo", async () => { if (await act("camera", {n, photo: true})) toast("Asked camera " + n + " for a photo. It will appear under Photos.", true); }));
     more.append(press("Message", () => askText("Message to camera " + n, "Shown in their program", cam(feed).message, 120, v => act("camera", {n, message: v}))),
       c.tag = press("", () => act("camera", {n, tag: cam(feed).tag === "party" ? "concert" : "party"})),
+      c.counts = press("", () => act("camera", {n, counts: !cam(feed).counts})),
       sure("Switch off", "Really switch off?", () => act("camera", {n, enabled: false})));
     if (cam(feed).ai) more.append(c.ai = press("", () => act("camera", {n, ai: !cam(feed).ai.on})));
     if (cam(feed).guest) more.append(sure("Throw out", "Out for good?", () => act("throw_out", {n})));
   }
   more.hidden = true;
-  body.append(c.title, c.who, c.go); if (n) body.append(c.meter); body.append(c.health, c.flag, c.says, row, more);
-  if (n) c.root.append(c.pic, body); else { c.root.classList.add("obs"); c.root.append(body); }
-  cards.set(feed, c);
+  body.append(c.title, c.who, c.now, c.had, c.go); if (n) body.append(c.meter); body.append(c.health, c.aboard, c.flag, c.says, row, more);
+  if (n) c.root.append(c.pic, body, c.acts); else { c.root.classList.add("obs", "byhand"); c.root.append(body); }
+  c.root.dataset.n = n || 0; cards.set(feed, c);
   const after = [...cards.keys()].filter(f => f !== feed && (f === "obs" ? 0 : +f.slice(4)) > n).sort((a, b) => a.slice(4) - b.slice(4))[0];
   $("grid").insertBefore(c.root, after ? cards.get(after).root : null);              // OBS first, then by number
   return c;
 }
 function drawCard(feed){
-  const c = cards.get(feed) || makeCard(feed), d = cam(feed), live = isOn(feed), next = S.next === feed;
+  const c = cards.get(feed) || makeCard(feed), d = cam(feed), live = isOn(feed), next = S.next === feed || !!(d && d.coming);
   c.root.hidden = false; c.root.classList.toggle("live", !!live); c.root.classList.toggle("next", next);
   let flag = "", ready = true;
   if (d) {
@@ -493,25 +606,33 @@ function drawCard(feed){
     if (c.ai && d.ai) { put(c.ai, d.ai.on ? "AI on the host: on, " + dollars(d.ai.spent) + ". Take it back" : "AI on the host: off. Allow it"); c.ai.classList.toggle("on", d.ai.on); }
     c.src.hidden = d.checked || !d.preview;
     c.bar.style.width = Math.max(0, Math.min(100, (d.audio_db + 60) / 60 * 100)) + "%"; c.meter.classList.toggle("loud", d.audio_db > -6);
-    put(c.health, d.state === "sending" ? Math.round(d.fps) + " fps, " + (d.kbps / 1000).toFixed(1) + " Mbit/s, sound " + (d.audio_db <= -60 ? "silent" : d.audio_db + " dB")
+    put(c.health, d.paused ? "Paused by the program" : d.state === "sending" ? Math.round(d.fps) + " fps, " + (d.kbps / 1000).toFixed(1) + " Mbit/s, sound " + (d.audio_db <= -60 ? "silent" : d.audio_db + " dB")
       : d.state === "error" ? "Their program reports a problem" : "Connected, not sending yet");
-    flag = d.music ? "Music in the room sound. It would echo: ask them to mute the world's video player." : d.shared ? "This ticket is used from two places at once." : "";
+    put(c.aboard, d.aboard == null ? "" : d.aboard + " aboard" + (d.counts ? "" : ", left out of the sum")); put(c.counts, d.counts ? "Leave its passengers out" : "Count its passengers");
+    flag = d.private === "private" ? "Sends from a private instance. The people there have agreed, says the guest."
+      : d.private ? "Its program cannot tell whether this is a private instance." : d.music ? "Music in the room sound. It would echo: ask them to mute the world's video player." : d.shared ? "This ticket is used from two places at once." : "";
     c.img.hidden = !d.preview; c.pic.classList.toggle("on", !!d.preview); put(c.none, d.preview ? "" : "No picture yet");
-    if (d.preview) picture(c.img, "preview/" + d.n + "#" + d.preview);
+    if (d.preview) picture(c.img, "preview/" + d.n + "#" + d.preview + (d.checked ? " ours" : ""));
+    const w = onAir().find(w => w.feed === feed), odd = d.trouble === "black picture" || d.trouble === "picture stands still";
+    put(c.now, live ? "On the screen" + (w.screen && w.screen !== "live" ? ": " + SCREEN[w.screen] : "") : d.hidden ? "Hidden by you" : d.coming ? "Comes on next" : d.paused ? "Paused by the program"
+      : d.approved ? (!S.auto.shut ? "Approved, waits for the new screen" : d.trouble ? "Skipped: " + d.trouble : "Comes on by itself") : "Not approved, never shown");
+    put(c.had, (d.seconds < 30 ? (live ? "" : "Not shown yet") : Math.max(1, Math.round(d.seconds / 60)) + " min shown") + (d.midnights ? ", " + d.midnights + (d.midnights === 1 ? " midnight" : " midnights") : ""));
+    if (!flag && odd) flag = "Its picture " + (d.trouble === "black picture" ? "is black" : "has not moved for a while") + ". The automatic leaves it out until that is better.";
+    drawActs(c, d);
   } else {
     const o = S.obs && S.obs.age < 60 ? S.obs : null, bad = o && o.state === "failed";
     put(c.title, "Your own OBS"); put(c.who, "The stream you send with OBS");
     put(c.health, bad ? "" : o && o.reason ? o.reason : live ? "" : next ? "Looking at the stream" : "Line it up to check the stream first");
     flag = bad && !live ? o.reason : "";
   }
-  c.health.hidden = !c.health.textContent; put(c.flag, flag); c.flag.hidden = !flag;
+  c.health.hidden = !c.health.textContent; c.aboard.hidden = !c.aboard.textContent; put(c.flag, flag); c.flag.hidden = !flag;
   const w = words(feed); put(c.says, w ? "Caption: " + w : "No caption");
   const tiled = live && S.on_air.wall.length, chosen = S.wall.includes(feed);
   put(c.wall, tiled ? "Off the wall" : chosen ? "Not on the wall" : "Add to wall"); c.wall.setAttribute("aria-pressed", chosen);
   c.wall.disabled = !tiled && !chosen && (!ready || S.wall.length >= 4 || live && !S.wall.length);
   if (live) c.go.show(tiled ? "On the wall" : "On air", "", true);
   else if (!ready) c.go.show("No picture", "", true);
-  else if (next) c.go.show("Take it", "goes on air now", false);
+  else if (S.next === feed) c.go.show("Take it", "goes on air now", false);
   else c.go.show("Line up", "or hold to take at once", false);
 }
 function drawAir(){
@@ -531,7 +652,7 @@ function drawAir(){
   document.title = (S.requests.length ? "(" + S.requests.length + ") " : "") + (a ? "\u25cf " + a.name + " on air" : "Off air, Platform Camera");
 }
 /* ---- the party wall */
-const SCREEN = {live: "on the screen", reconnecting: "picture gone, waiting", starting: "opening", lost: "closed, no picture", left_out: "left out, too busy"};
+const SCREEN = {shut: "closed", shutting: "closing", live: "on the screen", reconnecting: "picture gone, waiting", starting: "opening", lost: "closed, no picture", left_out: "left out, too busy"};
 function shows(a){                               // what radio-screen really does with it
   if (!S.screen) return "The radio screen is not running";
   if (!a.wall.length) return {live: "On the screen now", reconnecting: "The screen has no picture right now", starting: "The screen is opening it", lost: "The screen gets no picture"}[a.screen] || "";
@@ -599,7 +720,7 @@ function drawLists(){
   const e = JSON.stringify(S.events);
   if (e !== eventsWas) { eventsWas = e; $("events").replaceChildren(...S.events.slice(0, 12).map(v => { const li = el("li"); li.append(el("span", "", v.text), el("span", "small num", clock(v.at))); return li; })); }
   const alert = S.events.find(v => v.alert);
-  if (alert && alert.id > seenAlert) { if (seenAlert || Date.now() / 1000 - alert.at < 60) toast(alert.text); seenAlert = alert.id; } else if (!seenAlert) seenAlert = 1;
+  if (alert && alert.id > seenAlert) { if (seenAlert || Date.now() / 1000 - alert.at < 60) toast(alert.text, 12000); seenAlert = alert.id; } else if (!seenAlert) seenAlert = 1;
   $("photocount").hidden = !S.photos.length; put($("photocount"), S.photos.length);
   const p = S.photos.map(v => v.id).join();
   if (p !== photosWas) { photosWas = p; drawPhotos(); }
@@ -650,6 +771,12 @@ function drawDoor(){
   put($("doorsays"), (S.door ? "People can ask to join." : "Nobody new can ask to join.") + " " + S.free + " camera numbers are free." + (S.free ? "" : " Throw somebody out to make room."));
   $("door").replaceChildren(press(S.door ? "Take no more requests" : "Take requests again", () => act("door", {open: !S.door})));
   if (S.requests.length) $("door").append(sure("Refuse everybody who waits", "Really all of them?", () => act("door", {refuse_all: true})));
+}
+
+/* ---- passengers: everybody in the instances of the cameras */
+function drawAboard(){
+  const p = S.passengers; $("aboard").hidden = !p.aboard && !p.peak;
+  put($("aboard"), p.aboard + " aboard in " + p.instances + (p.instances === 1 ? " instance" : " instances") + ", at most " + p.peak + " together so far");
 }
 
 /* ---- AI that the host pays for */
@@ -706,15 +833,15 @@ function editStop(e){
 }
 function draw(){
   if ($("app").hidden) { $("app").hidden = false; $("login").hidden = true; }
-  drawAir(); markTicks();
+  drawAuto(); drawNow(); drawAir(); markTicks();
   $("noscreen").hidden = S.screen;
   $("novideo").hidden = S.video;
   for (const [f, c] of cards) if (f !== "obs" && (!cam(f) || c.code !== (cam(f).guest || "").code)) { c.root.remove(); cards.delete(f); }   // left, or somebody new has this number
   const here = S.cameras.filter(c => c.enabled && c.connected || isOn(c.feed)), shown = here.filter(fits);
-  $("find").hidden = here.length < 5 && showOnly === "all" && !$("search").value; $("nomatch").hidden = !here.length || !!shown.length;
+  $("find").hidden = here.length <= 8 && showOnly === "all" && !$("search").value; $("nomatch").hidden = !here.length || !!shown.length;
   $("grid").classList.toggle("dense", shown.length > 4);
   for (const c of S.cameras) if (shown.includes(c)) { drawCard(c.feed); cards.get(c.feed).code = (c.guest || "").code; } else if (cards.has(c.feed)) cards.get(c.feed).root.hidden = true;
-  drawCard("obs"); drawLists(); drawAsking(); drawDoor(); drawAi(); drawWall(); loadPhotos();
+  drawCard("obs"); drawLists(); drawAsking(); drawDoor(); drawAboard(); drawAi(); drawWall(); loadPhotos();
   if (Date.now() - sliding > 2500) showGain(S.gain);
 }
 
@@ -727,7 +854,10 @@ $("quieter").onclick = () => setGain(+$("slider").value - 1);
 $("louder").onclick = () => setGain(+$("slider").value + 1);
 
 /* ---- the rest */
-function tab(name){ for (const b of $("tabs").children) { const on = b.dataset.tab === name; b.setAttribute("aria-selected", on); $(b.dataset.tab).hidden = !on; } }
+function tab(name){ for (const b of $("tabs").children) { const on = b.dataset.tab === name; b.setAttribute("aria-selected", on); }
+  for (const id of ["cams", "photos", "sound", "times"]) $(id).hidden = id === "cams" ? name !== "cams" && name !== "hand" : id === "times" ? name !== "hand" : name !== id;
+  document.body.classList.toggle("hand", name === "hand"); if (S) draw();
+}
 for (const b of $("tabs").children) b.onclick = () => { tab(b.dataset.tab); (innerWidth >= 820 ? $("work") : window).scrollTo(0, 0); };
 for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.closest("dialog").close();
 $("offair").onclick = offAir;
@@ -738,6 +868,7 @@ $("toastok").onclick = () => { $("toast").hidden = true; };
 $("logout").onclick = () => logout("");
 document.addEventListener("keydown", e => {
   if (!S || e.repeat || e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]") || /^(INPUT|SELECT)$/.test(e.target.tagName)) return;
+  if (e.key !== "x" && e.key !== "X" && !document.body.classList.contains("hand")) return;
   if (/^[0-9]$/.test(e.key)) { const f = e.key === "0" ? "obs" : "cam/" + e.key, c = cam(f); if (f === "obs" || c && c.ready) lineUp(f); }
   else if (e.key === "g" || e.key === "G") { if (!$("take").disabled) take(S.next); }
   else if (e.key === "x" || e.key === "X") offAir();
