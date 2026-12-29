@@ -24,12 +24,12 @@ It draws 1280x720 at 30 frames per second on the processor of a small server; no
 
 ## Show your instance
 You need Windows 10 or 11, VRChat on PC, the program (download it under [Releases](https://github.com/Sergster1/last-train-to-2027/releases), or build it from
-`platform-camera/`) and the address of a screen that takes cameras.
+`platform-camera/`). The download knows the address of the New Year's screen; with your own build you need the address of a screen that takes cameras.
 
 **The program is a test version (1.0.0-beta.4).** It has passed its own tests, and a few people have used it in real VRChat so far. Please try it before New Year's Eve,
 not on it. If you have the first test version, please download the new one: the first does not stop in private instances, and a screen with the new camera server refuses it.
 
-1. Start the program, type a name, press "Ask to join". It shows a code such as `NEON-OWL-42`.
+1. Start the program, type a name, press "ASK TO JOIN". It shows a code such as `NEON-OWL-42`.
 2. Give the code to the owner, for example in the thread. The code is not a password.
 3. Once the owner accepts, press send. You are on the screen only when the owner puts you there, and the program tells you when you are.
 
@@ -40,7 +40,7 @@ Good to know:
   "Send anyway" is there for the case that everyone in it knows. Tried in real VRChat from a friends+ to an own invite instance.
   Invite+ has not been tried there yet: look at the lamp, it must show OFF. In group and friends instances the camera goes on.
 - **It counts passengers.** The program reads VRChat's own log on your PC and sends how many people are in your instance while the radio plays there, also when you do not film.
-  Only the number and a scrambled code of the instance are sent, never a name. COUNT under the preview switches it off.
+  Also in private instances. Only the number and a scrambled code of the instance are sent, never a name. COUNT behind "More..." switches it off.
 
 ## Run your own
 You need a Linux server (3 older cores and 2 GB of memory are enough for the screen), a domain with HTTPS, nginx with its RTMP module, FFmpeg and

@@ -3,7 +3,7 @@ Shows your VRChat instance live on the New Year radio screen. Windows 10 or 11, 
 
 START
 1. Right-click PlatformCamera.zip, "Extract All".
-2. Open PlatformCamera.exe in the new folder. Windows warns because we are not a company: "More info", then "Run anyway".
+2. Open PlatformCamera.exe in the new folder. Windows warns because the program is not signed: "More info", then "Run anyway".
 3. Type your name, press ASK TO JOIN, read the short page, press OK, ASK TO JOIN.
 4. Your code is copied by itself. Paste it to the host, where you got this program from (thread or DM), and wait for
    YOU ARE IN.
@@ -42,13 +42,14 @@ stops sending, and the window stays. In the background a round lamp next to the
 clock shows how it is: click it to open the window, right-click it to stop.
 
 PRIVATE INSTANCES
-When you join an invite or invite+ instance, the program stops sending by itself, before anything from there leaves your PC.
+When you join an invite or invite+ instance, the program stops sending by itself, before a picture or sound from there leaves your PC.
+The number of people is still sent while the radio plays there; COUNT (More...) switches that off.
 You can start it again with "Send anyway", for that one instance only, if everyone there knows.
 
 PASSENGERS
 The radio screen shows how many people ride along in all instances. Once you are accepted, the program counts the people in
 your instance while the radio plays there, also when you do not film. For that it reads VRChat's own log on your PC.
-Only the number is sent, never anybody's name. To switch it off: More..., COUNT. If it cannot count: VRChat's
+Only the number and a scrambled code of the instance are sent, never anybody's name. To switch it off: More..., COUNT. If it cannot count: VRChat's
 Settings > Debug > Logging: Full, then start VRChat again.
 
 BE FAIR

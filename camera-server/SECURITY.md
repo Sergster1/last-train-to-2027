@@ -17,7 +17,8 @@
   photos when the guest or the owner asks for one. Also without sending a picture, unless the guest switched it off: how many people are in the instance. The program stops by itself when the guest joins a private (invite) instance; the server then hears only that it is paused, takes it off the screen
   at once and keeps no picture of it. The guest can overrule that for one instance. The key is made on the guest's PC; the server gets its hash when asking to join, and the key itself as the login after that.
 - Everything except the video goes over HTTPS. **The video (RTSP) and its login are not encrypted**: somebody on the same network or on the way could read them
-  and send video as that camera, until the owner throws it out. They could not get on air by themselves.
+  and send video as that camera, until the owner throws it out. A camera that the owner has
+  not approved yet cannot get on air that way. One that is approved already can, because the approval belongs to the key.
 
 **What a guest can do**: ask, see the answer to their own request, leave, and once accepted send video, sound and photos as their own camera number.
 

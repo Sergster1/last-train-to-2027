@@ -10,18 +10,20 @@ What it does for the person using it is in [package/README.txt](package/README.t
 | What goes to the server? | `src/net.rs` (your nickname, the name plate, status every 2 s with the number of people, small preview, photos), `src/encode.rs` and `src/relay.rs` (video and sound) |
 | When does it start? | `Shared::start` in `src/shared.rs`, called only after the page in `App::trust` (`src/ui.rs`); its sentences are in `page`, and a test checks them against every setting. Your nickname and the name plate: when you ask to join, after the same page. The number of people: as soon as the host has accepted you, while COUNT is on |
 | What is read from VRChat's log? | `src/passengers.rs`: the world's name and the instance's number for the name plate (from the start, to show them to you), which kind of instance, and once you are accepted who joins and leaves and whether the radio plays there. Sent are the name plate, never that of a private instance, the number of people and one word such as "friends+"; never the id of the instance or of anybody. The test `only_a_number_leaves` checks it |
-| When does it stop by itself? | `src/place.rs` (which instances are private), `Shared::arrive` and `Shared::may_leave` in `src/shared.rs`. `tools/private_test.py` proves with a real receiver that nothing leaves |
+| When does it stop by itself? | `src/place.rs` (which instances are private), `Shared::arrive` and `Shared::may_leave` in `src/shared.rs`. `tools/private_test.py` proves with a real receiver that no picture and no sound leaves. The number of people goes on, see "Private instances" |
 | Which picture and sound? | `src/spout.rs`, `src/wgc.rs` (VRChat's camera or window), `src/sound.rs` (only the VRChat process, only when switched on) |
-| What does it do to VRChat? | `src/oscio.rs`: OSC messages below `/usercamera/` and `/dolly/`, all listed in `ALLOWED`. With VRC+ it sends paths for VRChat's Camera Dolly. Without VRC+ it puts the camera to a new place for every shot (`/usercamera/Pose`, one message) and then zooms slowly. A place switches VRChat to flying, where your thumbsticks steer the camera; so flying is switched off again a tenth of a second later, also after STOP. In our test in VR the sticks were gone for 0.04 to 0.2 s. While you walk, the next place waits for a pause, 6 s at most. If that does nothing, the camera stays where you put it and only zooms. Your own zoom comes back at the end. `"pose_fly": false` in your settings.json leaves out the places. It never writes files there. `tools/flight_test.py` checks both ways, and that STOP ends every message at once |
+| What does it do to VRChat? | `src/oscio.rs`: OSC messages below `/usercamera/` and `/dolly/`, all listed in `ALLOWED`. With VRC+ it sends paths for VRChat's Camera Dolly. Without VRC+ it puts the camera to a new place for every shot (`/usercamera/Pose`, one message) and then zooms slowly. A place switches VRChat to flying, where your thumbsticks steer the camera; so flying is switched off again a tenth of a second later, also after STOP (unless the host asked for moving shots, see `glide` below). In our test in VR the sticks were gone for 0.04 to 0.2 s. While you walk, the next place waits for a pause, 6 s at most. If that does nothing, the camera stays where you put it and only zooms. Your own zoom comes back at the end. `"pose_fly": false` in your settings.json leaves out the places. It never writes files there. `tools/flight_test.py` checks both ways, and that STOP ends every message at once |
 | Where do the shots come from? | `src/cameraman.rs` (geometry), `src/eye.rs` (is something in the way?) |
 | What is stored? | `src/config.rs`: `%APPDATA%\PlatformCamera\settings.json`; keys are encrypted for the Windows user (DPAPI) |
-| Where does the key come from? | `src/join.rs`: 32 random bytes from Windows. The server sees its hash first, the key itself only from this PC over HTTPS |
-| What can the host do to the camera? | `Order` in `src/cameraman.rs`: name the next shot from the same list, nearer or wider, stop it, start it again after their own stop. Only while you send and let the program film; your HOLD STILL, STOP SENDING and YOU HOLD IT always win |
+| Where does the key come from? | `src/join.rs`: 32 random bytes from Windows. The server sees its hash first. After you are accepted the key is your login: over HTTPS for everything but the video, and **not encrypted** for the video (see below) |
+| What can the host do to the camera? | `Order` in `src/cameraman.rs`: name the next shot from the same list, nearer or wider, stop it, start it again after their own stop, and without VRC+ set for how many seconds of each shot the camera moves (`glide`, normally 0). While it moves, your thumbsticks steer the camera instead of you. Only while you send and let the program film; your HOLD STILL, STOP SENDING and YOU HOLD IT always win |
 | Optional AI | `src/ai.rs`: off at every start. Either your own key (or a model on your PC) with a spending limit, or, if the host allows it, a small picture to the host's server, which asks Anthropic; no key of the host is in the program or ever sent to it |
 | Your own AI app | `src/mcp.rs`, `src/link.rs`, `src/pipe.rs`: see "Your own AI app" below. The program never starts, installs, logs in or sets up an AI app |
 
 It has no autostart, no updater, no usage statistics, and asks for no admin rights.
-One weak point to know: the video itself travels by RTSP without encryption, as is usual for such streams.
+One weak point to know: the video travels by RTSP without encryption, and so does its login, which is your key. Somebody on the same network, for example the same
+Wi-Fi, could read it and send video as your camera until the host removes it; if the host has already approved your camera, that video could be shown. Use a network
+you trust. The key opens nothing else.
 
 ## Private instances stop the sending
 When you join an invite or invite+ instance, the program stops sending by itself, on your PC, before a single picture or sound from there is sent. The window comes back and says
@@ -29,6 +31,7 @@ so, with two buttons: **Keep it off** and **Send anyway**. The second one asks w
 
 - Your yes counts for this one instance. The next private one stops the camera again. There is no "always".
 - When you are back in another instance it does not start by itself: one press on START SENDING.
+- **The number of people is still sent** while the radio plays there, with a scrambled code of the instance, and that you paused. COUNT behind "More..." switches the number off.
 - The name of a private instance is not sent, also not when you send anyway: then the plate says "Private instance".
 - While you change instance nothing is sent. From one open instance to another it goes on by itself.
 - How it works: VRChat writes the kind of instance into its log when you begin to join. Every picture and sound waits a moment (0.15 s) and leaves only when the log was
@@ -113,7 +116,7 @@ On a fresh Windows 10 or 11 PC (64 bit):
 
 `cargo test` runs the tests. `tools/` holds a fake VRChat, a fake server and helpers (`tools/stage.py`, Python; `tools/fakes.sh`, Git Bash), so that everything
 can be tried without the real game or a real server. `tools/flight_test.py` checks how the camera is flown with and without VRC+ and that STOP stops, `tools/window_test.py` what X does,
-`tools/ux_shots.py` takes a picture of every state of the window, `tools/soak_test.py` watches memory and pictures for half an hour, `tools/private_test.py` checks that nothing leaves from a private instance, `tools/start_test.py` that a slow start is
+`tools/ux_shots.py` takes a picture of every state of the window, `tools/soak_test.py` watches memory and pictures for half an hour, `tools/private_test.py` checks that no picture and no sound leaves from a private instance, `tools/start_test.py` that a slow start is
 no fault while a stuck line is noticed at once. The fake game plays a quiet tone: set `FAKE_DEVICE` to a sound output that nobody hears.
 
 ## Protocol
