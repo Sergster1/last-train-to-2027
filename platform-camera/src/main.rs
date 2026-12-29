@@ -16,8 +16,13 @@ fn main() {
         return platform_camera::mcp::main(platform_camera::pipe::name(other.as_deref()));
     }
     let args = match Args::parse(std::env::args().skip(1)) { Ok(a) => a, Err(e) => return say(&e) };
-    let _one = unsafe { CreateMutexW(None, false, w!("PlatformCamera-running")) };
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS && !args.local_server() { return say("Platform Camera is already open."); }
+    // Tests have a name of their own, see tray.rs.
+    let one = HSTRING::from(format!("PlatformCamera-running{}", args.pipe.as_deref().unwrap_or("")));
+    let _one = unsafe { CreateMutexW(None, false, &one) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS && (!args.local_server() || args.pipe.is_some()) {
+        if !platform_camera::tray::call_first(args.pipe.as_deref()) { say("Platform Camera is already open."); }
+        return;
+    }
     logx::open(args.dir().join("log.txt"));
     logx::catch_panics();
     logln!("Platform Camera {} starts", platform_camera::VERSION);

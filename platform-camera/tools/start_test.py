@@ -8,7 +8,7 @@ TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(TOP, "tools"))
 import fake_log                                                          # noqa: E402
 WORK, X = os.path.abspath(sys.argv[1]), os.path.abspath((sys.argv[2:] or [os.path.join(TOP, "target", "release")])[0])
-FF, HP, RP, started = shutil.which("ffmpeg"), 18950, 18614, []
+FF, HP, RP, started = os.environ.get("FFMPEG") or shutil.which("ffmpeg"), 18950, 18614, []
 def start(*cmd):
     p = subprocess.Popen([str(c) for c in cmd], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08004000, env={**os.environ, "FFMPEG": FF})
     ctypes.windll.kernel32.SetProcessAffinityMask(w.HANDLE(int(p._handle)), ctypes.c_size_t(0xFFFF0000)); started.append(p); return p

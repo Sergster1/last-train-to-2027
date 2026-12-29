@@ -1,12 +1,12 @@
 """Proves on this PC that nothing from a private instance leaves the program: a real receiver records every video, sound, preview, photo and AI picture.
-   python -B private_test.py WORKFOLDER [ROUNDS]          needs target/release and ffmpeg; about 12 s a round
+   python -B private_test.py WORKFOLDER [ROUNDS] [KIND, such as ~group(grp_1)~groupAccessType(plus)~ageGate]          needs target/release and ffmpeg; about 12 s a round
 The fake game turns red and plays 3 kHz from the moment its log says "Joining" a private instance. One red picture or that tone anywhere at the
 receiver is a failure. Then the same with "Send anyway", where the red must arrive: this shows that the test can see it. Stops only what it started."""
 import array, ctypes, ctypes.wintypes as w, glob, json, math, os, re, shutil, subprocess, sys, time, urllib.request
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK, ROUNDS = os.path.abspath(sys.argv[1]), int((sys.argv[2:] or [8])[0])
-FF, X, HP, RP = shutil.which("ffmpeg"), os.path.join(TOP, "target", "release"), 18940, 18604
-OPEN, PRIVATE = "~hidden(usr_1)", "~private(usr_1)~canRequestInvite"
+FF, X, HP, RP = os.environ.get("FFMPEG") or shutil.which("ffmpeg"), os.environ.get("PLATCAM_BIN") or os.path.join(TOP, "target", "release"), 18940, 18604
+OPEN, PRIVATE = (sys.argv[3:] or ["~hidden(usr_1)"])[0], "~private(usr_1)~canRequestInvite"
 started = []
 def start(*cmd):
     p = subprocess.Popen([str(c) for c in cmd], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x4000, env={**os.environ, "FFMPEG": FF})

@@ -284,7 +284,7 @@ const HOST_GONE: &str = "The host's AI is not there any more. The camera goes on
 
 fn app_lack(app: &AppSeat) -> String {
     if app.filming { String::new() }
-    else if app.connected == 0 { "Your AI app is not connected: see Advanced, My own AI.".into() }
+    else if app.connected == 0 { "Your AI app is not connected: see More, My own AI.".into() }
     else { format!("{} is connected, but does not film: tell it to.", app.name) }
 }
 

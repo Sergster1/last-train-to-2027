@@ -8,7 +8,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -23,6 +23,9 @@ const QUEUE: usize = 60; // 2 s
 /// So long after the server said yes, what piled up before that may still be on its way.
 const CATCH_UP: Duration = Duration::from_secs(2);
 
+/// So long ffmpeg may take to end by itself.
+const END: Duration = Duration::from_secs(2);
+
 /// Why a picture did not go into the queue.
 #[derive(Debug, PartialEq)]
 enum Stop { Stuck, Gone }
@@ -30,14 +33,16 @@ enum Stop { Stuck, Gone }
 /// The pictures and the sound that wait for ffmpeg, always in pairs, at most `QUEUE` of them.
 /// Until the server takes our picture ffmpeg reads nothing more, and that can take some seconds: then new pairs are left out, and nobody calls it a fault.
 /// Afterwards a full queue means that nothing has moved for 2 s: that is a stall.
-struct Queue { video: Sender<Arc<Frame>>, audio: Sender<Vec<u8>>, waiting: Arc<[AtomicUsize; 2]>, up: Option<Instant>, left_out: u32 }
+struct Queue { video: Sender<Arc<Frame>>, audio: Sender<Vec<u8>>, waiting: Arc<[AtomicUsize; 2]>, up: Option<Instant>, left_out: u32,
+    /// Nothing that still waits is wanted any more.
+    over: Arc<AtomicBool> }
 
 /// ffmpeg's end of one of the two.
-struct Tail<T> { from: Receiver<T>, waiting: Arc<[AtomicUsize; 2]>, i: usize }
+struct Tail<T> { from: Receiver<T>, waiting: Arc<[AtomicUsize; 2]>, i: usize, over: Arc<AtomicBool> }
 
 impl<T> Tail<T> {
     fn next(&self) -> Option<T> {
-        let x = self.from.recv().ok()?;
+        let x = self.from.recv().ok().filter(|_| !self.over.load(Ordering::SeqCst))?;
         self.waiting[self.i].fetch_sub(1, Ordering::Relaxed);
         Some(x)
     }
@@ -47,7 +52,8 @@ impl Queue {
     fn new() -> (Queue, Tail<Arc<Frame>>, Tail<Vec<u8>>) {
         let ((video, v), (audio, a)) = (channel(), channel());
         let waiting: Arc<[AtomicUsize; 2]> = Default::default();
-        (Queue { video, audio, waiting: waiting.clone(), up: None, left_out: 0 }, Tail { from: v, waiting: waiting.clone(), i: 0 }, Tail { from: a, waiting, i: 1 })
+        let over: Arc<AtomicBool> = Default::default();
+        (Queue { video, audio, waiting: waiting.clone(), up: None, left_out: 0, over: over.clone() }, Tail { from: v, waiting: waiting.clone(), i: 0, over: over.clone() }, Tail { from: a, waiting, i: 1, over })
     }
 
     /// `up`: the server takes our picture.
@@ -232,12 +238,19 @@ impl Encoder {
 }
 
 impl Drop for Encoder {
-    /// Stops at once: nothing that is still waiting in here gets sent.
+    /// Stops at once: nothing that is still waiting in here gets sent. Then ffmpeg may end by itself: killed in the middle of a picture it left the
+    /// NVIDIA driver with an error in about every fourth stop.
     fn drop(&mut self) {
-        self.relay = None;
-        let _ = self.child.kill();
+        let t = Instant::now();
+        // Without the relay ffmpeg itself holds the line to the server: then only its end ends the sending.
+        if let Some(r) = &self.relay { r.cut(); } else { let _ = self.child.kill(); }
+        if let Some(q) = self.queue.take() { q.over.store(true, Ordering::SeqCst); } // no more pictures and no more sound: the end of its input
+        while t.elapsed() < END && matches!(self.child.try_wait(), Ok(None)) { std::thread::sleep(Duration::from_millis(5)); }
+        let own = !matches!(self.child.try_wait(), Ok(None));
+        if !own { let _ = self.child.kill(); }
         let _ = self.child.wait();
-        self.queue = None;
+        logln!("ffmpeg {} after {} ms", if own { "ended by itself" } else { "had to be ended" }, t.elapsed().as_millis());
+        self.relay = None;
         // If ffmpeg never opened the sound pipe, its thread still waits for someone: be that someone.
         let _ = std::fs::OpenOptions::new().read(true).open(&self.pipe);
     }

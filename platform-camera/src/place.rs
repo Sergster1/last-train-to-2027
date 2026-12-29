@@ -19,7 +19,7 @@ impl Kind {
                 "private" | "hidden" | "friends" | "group" if owner.is_empty() && !value.is_empty() => owner = name,
                 "groupAccessType" if access.is_empty() && !value.is_empty() => access = value,
                 "canRequestInvite" => ask = true,
-                "region" | "nonce" | "ageGate" => {}
+                "region" | "nonce" | "ageGate" | "strict" => {}
                 _ => return Kind::Unknown,
             }
         }
@@ -34,6 +34,13 @@ impl Kind {
             ("group", "public", false) => Kind::GroupPublic,
             _ => Kind::Unknown,
         }
+    }
+    /// Why an id is `Unknown`, for the log: only the names of the words we do not know, never what stands in the brackets.
+    pub fn odd(id: &str) -> String {
+        const KNOWN: [&str; 9] = ["private", "hidden", "friends", "group", "groupAccessType", "canRequestInvite", "region", "nonce", "ageGate"];
+        let names = id.split('~').skip(1).map(|x| x.split('(').next().unwrap_or("")).filter(|n| !KNOWN.contains(n) && *n != "strict");
+        let names: Vec<_> = names.map(|n| if (1..=20).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphabetic()) { n } else { "(odd)" }).collect();
+        if names.is_empty() { "the words are known, but not together".into() } else { format!("words not known: {}", names.join(", ")) }
     }
     pub fn private(self) -> bool { matches!(self, Kind::Invite | Kind::InvitePlus | Kind::Unknown) }
 }
@@ -57,13 +64,14 @@ mod tests {
         for (tags, kind, private) in [
             ("", Kind::Public, false), ("~region(us)", Kind::Public, false), ("~ageGate~region(eu)", Kind::Public, false),
             ("~hidden(usr_1)~region(us)", Kind::FriendsPlus, false), ("~friends(usr_1)~region(jp)~nonce(ab-12)", Kind::Friends, false),
-            ("~group(grp_1)~groupAccessType(members)~region(us)", Kind::Group, false), ("~group(grp_1)~groupAccessType(plus)", Kind::GroupPlus, false), ("~group(grp_1)~groupAccessType(public)~ageGate~region(us)", Kind::GroupPublic, false),
+            ("~group(grp_1)~groupAccessType(members)~region(us)", Kind::Group, false), ("~group(grp_1)~groupAccessType(plus)", Kind::GroupPlus, false), ("~group(grp_1)~groupAccessType(members)~strict~region(us)", Kind::Group, false), ("~hidden(usr_1)~strict", Kind::FriendsPlus, false), ("~private(usr_1)~strict", Kind::Invite, true), ("~strict(usr_1)~group(grp_1)", Kind::Unknown, true), ("~group(grp_1)~groupAccessType(public)~ageGate~region(us)", Kind::GroupPublic, false),
             ("~private(usr_1)~region(us)", Kind::Invite, true), ("~private(usr_1)~canRequestInvite~region(us)", Kind::InvitePlus, true), ("~region(us)~canRequestInvite~private(usr_1)", Kind::InvitePlus, true),
             // Anything new, odd or contradictory is private.
             ("~group(grp_1)~region(us)", Kind::Unknown, true), ("~group(grp_1)~groupAccessType(secret)", Kind::Unknown, true), ("~groupAccessType(public)", Kind::Unknown, true), ("~canRequestInvite", Kind::Unknown, true),
             ("~hidden(usr_1)~private(usr_1)", Kind::Unknown, true), ("~private(usr_1)~hidden(usr_1)", Kind::Unknown, true), ("~hidden(usr_1)~canRequestInvite", Kind::Unknown, true),
             ("~close(usr_1)~region(us)", Kind::Unknown, true), ("~Private(usr_1)", Kind::Unknown, true), ("~private", Kind::Unknown, true), ("~hidden()", Kind::Unknown, true), ("~hidden(usr_1", Kind::Unknown, true), ("~", Kind::Unknown, true),
         ] { let k = of(tags); assert_eq!((k, k.private()), (kind, private), "{tags}"); }
+        for (tags, says) in [("~group(grp_1)~brandNew(usr_1)~region(us)", "words not known: brandNew"), ("~usr_12345(x)", "words not known: (odd)"), ("~group(grp_1)~groupAccessType(secret)", "the words are known, but not together")] { assert_eq!(Kind::odd(&format!("wrld_1:48213{tags}")), says); }
         for id in ["", "wrld_", "wrld_1", "wrld_1:", "wrld_:1", "local:1", "usr_1:2~hidden(usr_1)"] { assert_eq!(Kind::of(id), Kind::Unknown, "{id}"); }
     }
 }

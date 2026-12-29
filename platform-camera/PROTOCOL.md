@@ -42,7 +42,12 @@ Until accepted a key can send nothing: `/cam/api/*` answers 401 and the video se
 - `PUT /cam/api/preview` JPEG 320x180, at most 40 KB, every 4 s while sending and `preview` is not false. Only a stand-in, marked as unchecked on the page:
   the server takes single key frames from the video itself, because a preview made by the guest could show something else than the video
 - `PUT /cam/api/photo?caption=` JPEG or PNG at most 6 MB -> waits for the director's approval, then becomes a postcard
-- For somebody who joined, `operator` is ignored: the name the owner accepted stays. `instance` may change
+- For somebody who joined, `operator` is ignored: the name the owner accepted stays. `instance` may change, and may be empty. From 1.0.0-beta.4 on it is the world's
+  name and the instance's number from VRChat's log (`Test Bar #48213`), unless the person typed another one; the same goes for `place` in `/cam/join`
+- From 1.0.0-beta.4 on a `message` that begins with `/cam ` is an order for the auto camera and is not shown: `back`, `faces`, `left`, `right`, `side`, `rise` (the next
+  shot; `in` or `out` behind it, or alone, for nearer or wider), `stop`, `go` (only after `stop`), `glide N` (seconds of movement per shot without VRC+, 0 to 99). It counts once, when the
+  message changes: a number at the end repeats it (`/cam faces 2`). Only while the person sends and lets the program film; what stood there before counts for nothing.
+  Older programs show it as a text
 - A picture should have a key frame at least every 2 s. More than 12 Mbit/s for 10 s switches the ticket off
 - 401 wrong ticket, 403 ticket switched off by the director (ask `hello` every 10 s; when it is back on, the person presses START again),
   413 too big, 429 too often or enough photos waiting: `error` says it in a sentence
@@ -62,7 +67,7 @@ know. That happens on the guest's PC; the server only hears that it is so.
 - `"place"`, only while a picture is sent: `public`, `group public`, `group+`, `group`, `friends+`, `friends`, `invite+`, `invite`, `unknown` (a new kind), `unseen` (the log cannot be
   read, so the program cannot notice private instances). The first eight are VRChat's kinds. With `invite`, `invite+` and `unknown` the person has said that everybody
   there knows about it; the director's page says "Sends from a private instance". Other words are ignored
-- Never sent: the id or name of the instance, its owner or its group
+- Never sent: the id of the instance, its owner or its group. A private instance is not named either: `instance` stays as it was, or is "Private instance" when the person sends anyway
 
 ## Passengers
 One program per instance is enough to count everybody in it. Only the number leaves the PC, never a name, an id or the name of the instance.

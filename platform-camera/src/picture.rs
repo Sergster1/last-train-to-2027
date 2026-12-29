@@ -40,6 +40,8 @@ pub fn run(s: Arc<Shared>) {
             loop {
                 match g.fetch(&mut spare) {
                     Ok(Some(ft)) => {
+                        // The camera is closed: VRChat still shares its picture, we do not take it.
+                        if s.st().shut && matches!(input, Input::Spout(_)) { continue; }
                         let sum = spare.iter().step_by(1009).fold(0u64, |a, &b| a.wrapping_mul(31).wrapping_add(b as u64));
                         if sum != last_sum { changes.push_back(ft); }
                         while changes.front().is_some_and(|&c| c < ft - SECOND) { changes.pop_front(); }
@@ -80,6 +82,7 @@ fn choose(s: &Shared, input: &mut Input, gpu: &mut Option<Gpu>) {
     let w = s.wish().clone();
     let all = spout::list();
     let vr = s.vr_pid();
+    if s.st().senders != all { logln!("programs that share a picture: {}", if all.is_empty() { "none".into() } else { all.join(", ") }); }
     s.st().senders = all.clone();
 
     // Is what we have still good?

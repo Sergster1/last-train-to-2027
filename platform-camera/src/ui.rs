@@ -1,13 +1,13 @@
 //! The window. Drawn on a fixed 1060 x 640 board that grows and shrinks with the window, so it always fits.
 use crate::ai::{AiSettings, HAIKU, LOCAL, Provider, Who};
 use crate::cameraman::Style;
-use crate::checks::{self, Check, Fix, Level};
+use crate::checks::{self, Fix};
 use crate::clock::{SECOND, now};
 use crate::config::{Settings, Ticket, name, server_address};
 use crate::join::{Identity, Join};
 use crate::place::Place;
-use crate::shared::{Aboard, Card, Sending, Server, Shared, Source, State, Tally};
-use crate::{BAND, GUIDE, W, encode, engine, gpu, logln};
+use crate::shared::{Aboard, Card, Sending, Server, Shared, Source, State, Tally, Way};
+use crate::{BAND, GUIDE, W, engine, gpu, logln};
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Id, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -24,7 +24,7 @@ const DIM: Color32 = Color32::from_rgb(0xA9, 0xAC, 0xC4);
 pub const BOARD: Vec2 = vec2(1060.0, 640.0);
 /// Fits VRChat's chat box (144 characters).
 pub const CHAT_LINE: &str = "Heads up: my camera may show this instance live on the New Year radio stream (no sound). Don't want to be on it? Tell me and I'll stop.";
-pub const CHAT_SOUND: &str = "Heads up: this instance may go live on the New Year radio stream, picture and sound. Don't want to be on it? Tell me and I'll stop the camera.";
+pub const CHAT_SOUND: &str = "Heads up: this instance may go live on the New Year radio stream, picture and sound. Don't want to be on it? Tell me and I'll stop.";
 /// Red-brown that reads on cream.
 const RUST: Color32 = Color32::from_rgb(0x9A, 0x35, 0x18);
 
@@ -58,6 +58,13 @@ fn fonts(ctx: &egui::Context) {
 #[derive(Clone, Copy, PartialEq)]
 enum Ask { Join, Send }
 
+/// Said by the lamp next to the clock when X was pressed and the person wants to go on.
+pub const UNANSWERED: &str = "You closed the window, so I stopped sending.";
+/// So long X waits for an answer while something is sent.
+const PATIENCE: i64 = 15 * SECOND;
+pub const BACKGROUND: &str = "Platform Camera keeps sending. Click the round lamp next to the clock to open it.";
+pub const OFFER: &str = "The host offers an AI cameraman. Look at Platform Camera.";
+
 pub struct App {
     s: Arc<Shared>,
     threads: Vec<std::thread::JoinHandle<()>>,
@@ -68,7 +75,26 @@ pub struct App {
     asking: Option<Ask>,
     /// Pressed "leave" once.
     leaving: i64,
+    /// The card behind "More...", and whether its first tab (the settings) is shown.
     ai_open: bool,
+    settings_tab: bool,
+    /// X was pressed: the question is open, since then.
+    closing: bool,
+    closing_at: i64,
+    /// The host's AI: asked now, asked once already in this session.
+    offer: bool,
+    offered: bool,
+    /// ffmpeg.exe is not next to the program: started from inside the zip.
+    zipped: bool,
+    /// The code we know of, and whether it is in the clipboard.
+    code: String,
+    code_copied: bool,
+    /// The cursor was put into the name field.
+    focused: bool,
+    /// When the line for the friends was copied.
+    heads_up: i64,
+    /// START was pressed and could not do anything.
+    nudge: i64,
     /// Which of the three choices is shown.
     ai_tab: Who,
     ai_agreed: bool,
@@ -79,7 +105,6 @@ pub struct App {
     /// Which of the AI card's copy buttons was pressed last.
     ai_copied: (usize, i64),
     copied: i64,
-    open_row: Option<usize>,
     tex: Option<egui::TextureHandle>,
     tex_t: i64,
     born: i64,
@@ -87,7 +112,7 @@ pub struct App {
     auto_set: bool,
     auto_ai: bool,
     did: usize,
-    title: Tally,
+    title: Lamp,
 }
 
 impl App {
@@ -110,9 +135,10 @@ impl App {
         let ai = &set.ai;
         let ai_text = [ai.base.clone(), ai.model.clone(), ai.key.clone(), num(ai.every), num(ai.price_in), num(ai.price_out), num(ai.cap), num(ai.app_every)];
         let mut a = App {
-            operator: if t.instance.is_some() && set.operator.is_empty() { "Mina".into() } else { set.operator }, instance: t.instance.unwrap_or(set.instance), server: set.server, s, threads,
-            asking: None, leaving: 0, ai_open: false, ai_tab: Who::Nobody, ai_agreed: false, ai_backup: Who::Nobody, ai_backup_agreed: false, ai_text, ai_copied: (0, 0), copied: 0, open_row: None, tex: None, tex_t: 0, born: now(), shot: false, auto_set: false, auto_ai: false, did: 0, title: Tally::Off,
+            operator: if t.instance.is_some() && set.operator.is_empty() { "Mina".into() } else { set.operator }, code: set.me.code, zipped: !s.args.ffmpeg_path().exists(), instance: if set.typed { set.instance } else { String::new() }, server: set.server, s, threads,
+            asking: None, leaving: 0, ai_open: false, settings_tab: true, closing: false, closing_at: 0, heads_up: 0, offer: false, offered: false, code_copied: false, focused: false, nudge: 0, ai_tab: Who::Nobody, ai_agreed: false, ai_backup: Who::Nobody, ai_backup_agreed: false, ai_text, ai_copied: (0, 0), copied: 0, tex: None, tex_t: 0, born: now(), shot: false, auto_set: false, auto_ai: false, did: 0, title: Lamp::Off,
         };
+        if let Some(i) = t.instance { a.instance = i; }
         a.keep();
         a
     }
@@ -120,7 +146,7 @@ impl App {
     /// Takes over what was typed, and saves it.
     fn keep(&mut self) {
         let mut g = self.s.settings();
-        let new = Settings { instance: name(&self.instance, 40), operator: name(&self.operator, 24), server: self.server.trim().chars().take(200).collect(), ..g.clone() };
+        let new = Settings { instance: name(&self.instance, 40), typed: !name(&self.instance, 40).is_empty(), operator: name(&self.operator, 24), server: self.server.trim().chars().take(200).collect(), ..g.clone() };
         if *g != new {
             *g = new;
             drop(g);
@@ -143,7 +169,7 @@ impl App {
                 self.auto_set = true;
             }
         }
-        match t.card.as_deref() { Some("consent") => { self.asking = Some(Ask::Send); } Some("trust") => { self.asking = Some(Ask::Join); } Some("ai") if !self.ai_open => { self.open_ai(); } _ => {} }
+        match t.card.as_deref() { Some("consent") => { self.asking = Some(Ask::Send); } Some("trust") => { self.asking = Some(Ask::Join); } Some("ai") if !self.ai_open => { self.open_ai(); } Some("more" | "address") if !self.ai_open => { self.more(); } Some("closing") => { self.closing = true; self.closing_at = now(); } Some("offer") => self.offer = true, _ => {} }
         if let Some(b) = &t.ai { // a fake AI service on this PC
             if b.starts_with("http://127.0.0.1:") && self.s.wants() && !self.auto_ai {
                 self.auto_ai = true;
@@ -180,15 +206,29 @@ impl App {
                 "stop" => self.s.wish().halt += 1,
                 "home" => { self.s.settings().style = Style::Off; self.s.wish().style = Style::Off; }
                 "off" => self.s.wish().style = Style::Off,
+                "films" => self.films(true),
+                "holds" => self.films(false),
                 "gentle" => self.s.wish().style = Style::Gentle,
                 "photo" => self.s.take_photo(false),
-                "open" => self.s.wish().open_camera = true,
+                "open" => self.s.st().opening = now(),
                 "end" => self.s.halt(""),
                 "start" => self.s.start(),
                 "join" => self.s.wish().join = true,
                 "leave" => self.s.wish().leave = true,
                 "sound" => self.s.settings().sound = true,
                 "count" => self.s.settings().passengers = true,
+                "close" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                "closeyes" => self.close(ctx),
+                "background" => self.background(ctx),
+                "show" => { crate::tray::call_first(self.s.args.pipe.as_deref()); }
+                "flies" => self.s.wish().flies = Some(true),
+                "still" => self.s.wish().flies = Some(false),
+                "moretab" => self.more(),
+                "paste" => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+                "ok" => self.agree(),
+                "name" => { self.operator = "Mina".into(); self.keep(); }
+                "yes" if self.offer => self.answer(true),
+                "no" if self.offer => self.answer(false),
                 "yes" => { let v = self.s.st().visit; self.s.anyway(v); }
                 "no" => self.s.st().card = Card::None,
                 "minimize" => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
@@ -196,7 +236,7 @@ impl App {
                 _ => {}
             }
         }
-        if t.exit_after > 0.0 && age > t.exit_after { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+        if t.exit_after > 0.0 && age > t.exit_after { self.s.bye.store(true, Ordering::Relaxed); ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
     }
 }
 
@@ -210,33 +250,79 @@ impl Drop for App {
     }
 }
 
-/// The tally as the person should read it. When the server is silent we must not pretend to know.
-pub fn tally(st: &State, wants: bool, t: i64) -> (Tally, String) {
-    if !wants && st.stopped { return (Tally::Off, "Your camera is stopped. Nobody sees or hears this instance.".into()); }
-    if !wants { return (Tally::Off, "No picture is sent. Nobody sees or hears your instance.".into()); }
-    if st.may() != Some(true) { return (Tally::Off, "You are changing instance. Nothing is sent on the way.".into()); }
-    if t - st.beat_at > 7 * SECOND {
-        return match st.tally {
-            Tally::Live if t - st.beat_at < 30 * SECOND => (Tally::Live, "Lost contact with the server. Assume you are still on air.".into()),
-            _ => (Tally::Off, "No contact with the server. I keep trying.".into()),
+/// The big word and its lamp.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Lamp { #[default] Off, /** Just let in. */ In, Ready, Next, Live, /** We send, but there is no picture to send. */ Dark }
+impl Lamp { pub fn word(self) -> &'static str { match self { Lamp::Off => "OFF", Lamp::In => "YOU ARE IN", Lamp::Ready => "READY", Lamp::Next => "NEXT", Lamp::Live => "ON AIR", Lamp::Dark => "NO PICTURE" } } }
+
+/// What the person has to know, in one word and one sentence. When the server is silent or our picture is gone we must not pretend to know better.
+pub fn sign(st: &State, wants: bool, t: i64) -> (Lamp, String) {
+    let is = |l, s: &str| (l, s.to_string());
+    if !wants {
+        if !st.notice.is_empty() { return is(Lamp::Off, &st.notice); }
+        if st.opening != 0 { return is(Lamp::Off, "Sending starts when your camera is out."); }
+        if st.stopped { return is(Lamp::Off, "I stopped sending. Nothing is sent."); }
+        if st.in_at != 0 && t - st.in_at < 15 * SECOND { return is(Lamp::In, crate::net::LET_IN); }
+        return match &st.join {
+            Join::Waiting => is(Lamp::Off, "Waiting for the host's yes."),
+            Join::Refused(m) | Join::Gone(m) => is(Lamp::Off, m),
+            _ => is(Lamp::Off, "Nothing is sent."),
         };
     }
+    if st.may() != Some(true) { return is(Lamp::Off, "You are changing instance. Nothing is sent on the way."); }
+    // Put on the screen or taken off it without the person's doing.
+    let off = st.off_air.filter(|o| t - o.0 < 30 * SECOND).map(|o| if o.1 { "Taken off the screen: no picture for 20 seconds. The host can put you back." } else { "You are off the screen again." });
+    if st.dark_at != 0 {
+        let card = if st.tally == Tally::Live { "Viewers see a waiting card." } else { "The host sees a waiting card." };
+        return (Lamp::Dark, match (&st.sending, off) {
+            (_, Some(o)) => o.into(),
+            _ if st.broken() => "The video line broke. Reconnecting.".into(),
+            _ if st.source == Source::None || st.shut => format!("VRChat's camera closed. {card}"),
+            _ => format!("The camera sends nothing. {card}"),
+        });
+    }
+    if t - st.beat_at > 7 * SECOND {
+        return if st.tally == Tally::Live && t - st.beat_at < 30 * SECOND { is(Lamp::Live, "Lost contact with the server. Assume you are still on air.") } else { is(Lamp::Off, "No contact with the server. I keep trying.") };
+    }
     match (&st.sending, st.tally) {
-        (_, Tally::Live) => (Tally::Live, "Everyone watching sees your instance.".into()),
-        (Sending::Retry { .. }, _) => (Tally::Off, "The video line broke. I am reconnecting.".into()),
-        (Sending::Starting, _) => (Tally::Off, "Connecting...".into()),
-        (_, Tally::Next) => (Tally::Next, "You are next. Point the camera at your people.".into()),
-        (_, Tally::Ready) => (Tally::Ready, "The director sees you. You are not on air.".into()),
-        (_, Tally::Off) => (Tally::Off, "Sending. Waiting for the director's side to see it.".into()),
+        (_, Tally::Live) => {
+            let s = if st.live_at == 0 { 0 } else { (t - st.live_at) / SECOND };
+            (Lamp::Live, format!("You are on the radio screen now.  {}:{:02}", s / 60, s % 60))
+        }
+        (Sending::Starting | Sending::Off | Sending::Retry { .. }, _) => is(Lamp::Off, "Connecting..."),
+        (_, Tally::Next) => is(Lamp::Next, "You are next on the screen."),
+        (_, x) => {
+            let lamp = if x == Tally::Ready { Lamp::Ready } else { Lamp::Off };
+            is(lamp, off.unwrap_or(if x == Tally::Ready { "The host sees your picture. You are not on the screen yet." } else { "Sending. Waiting for the host's side to see it." }))
+        }
     }
 }
 
-pub const BACK: &str = "You are back. Start the camera again?";
+/// The one line about the camera.
+fn flight(st: &State, films: bool, wants: bool, style: Style, t: i64) -> String {
+    if let Some((p, _)) = st.photo_note.as_ref().filter(|(_, at)| t - at < 8 * SECOND) { return p.clone(); }
+    if !st.cam_note.is_empty() && (films || st.cam_active) { return st.cam_note.clone(); }
+    if st.way == Way::Stuck { return "Your camera stays where you put it.".into(); }
+    if !films { return if st.cam_active { "Going back to where you put the camera.".into() } else { "You hold the camera.".into() }; }
+    if !wants { return "Starts when you send.".into(); }
+    if style == Style::Off { return "The camera stands still. Your picture is still sent.".into(); }
+    if !st.ai.note.is_empty() && t - st.ai.ended < 60 * SECOND && st.ai.ended != 0 { return st.ai.note.clone(); }
+    if !st.ordered.is_empty() { return format!("The host chose: {}", st.ordered); }
+    let shot = st.moves.last().copied().unwrap_or("the crowd");
+    match st.way {
+        Way::Zoom => "Slow zoom. Flying needs VRC+.".into(),
+        Way::Pose if !st.sure => format!("Filming without VRC+ (not checked): {shot}"),
+        Way::Pose => format!("Filming without VRC+: {shot}"),
+        _ => format!("Flying: {shot}"),
+    }
+}
+
+pub const BACK: &str = "You are back. Send again?";
 
 /// Why the camera was stopped by itself, and what that means.
 pub fn stopped(p: Place) -> (&'static str, &'static str) {
-    if p == Place::Blind { ("I cannot read VRChat's log any more, so I stopped your camera.", "Without it I cannot notice when you go to a private instance.") }
-    else { ("You joined a private instance, so I stopped your camera.", "Nothing from here is sent: no picture, no sound, no photos. Viewers see the closed doors, and nobody is told why.") }
+    if p == Place::Blind { ("I cannot read VRChat's log any more, so I stopped sending.", "Without it I cannot notice when you go to a private instance.") }
+    else { ("You joined a private instance, so I stopped sending.", "Nothing from here is sent: no picture, no sound, no photos. Viewers see the closed doors, and nobody is told why.") }
 }
 
 /// How many are aboard, or why nobody is counted. True: there is a number.
@@ -248,7 +334,7 @@ fn aboard(st: &State, on: bool) -> (String, bool) {
         Aboard::Unknown => "One moment, I am counting.",
         Aboard::Closed => "Counting starts when VRChat is running.",
         Aboard::Elsewhere => "Counting starts when the radio plays in your world.",
-        Aboard::NoLog => "I cannot count yet. Please switch on Logging in VRChat's settings.",
+        Aboard::NoLog => "I cannot count yet: VRChat's Settings > Debug > Logging must be Full.",
     }.into(), false)
 }
 
@@ -258,12 +344,11 @@ pub fn clock_text(secs: i64) -> String {
     format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
 }
 
-/// Why the big button cannot be pressed yet, if so.
-fn missing(st: &State, vr: bool, picture: bool) -> Option<&'static str> {
-    match st.server { Server::Ok => {} Server::SwitchedOff => return Some("Switched off by the director"), Server::Old(_) => return Some("Program or server too old"), _ => return Some("Looking for the server...") }
+/// Why the big button cannot be pressed yet, if so. A closed camera is no reason: START opens it.
+fn missing(st: &State, vr: bool) -> Option<&'static str> {
+    match st.server { Server::Ok => {} Server::SwitchedOff => return Some("Switched off by the host"), Server::Old(_) => return Some("Program or server too old"), _ => return Some("One moment...") }
     if !vr { return Some("Start VRChat first"); }
-    if st.place == Place::Unsure { return Some("Waiting for your instance..."); }
-    if !picture { return Some("Open the stream camera first"); }
+    if st.place == Place::Unsure { return Some("Waiting for VRChat..."); }
     if !st.encoder_error.is_empty() { return Some("No video encoder"); }
     if st.encoder.is_empty() { return Some("One moment..."); }
     None
@@ -301,107 +386,135 @@ fn button(ui: &mut Ui, rect: Rect, label: &str, size: f32, fill: Color32, ink: C
 }
 
 impl eframe::App for App {
+    /// Also called while the window is minimised or hidden.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(60));
+        self.tests(ctx);
+        let st = self.s.st().clone();
+        let (code, joined) = { let g = self.s.settings(); (g.me.code.clone(), g.me.joined()) };
+        // The code goes into the clipboard by itself, once, when it arrives.
+        if code != self.code { if !code.is_empty() && !joined { self.copy(ctx, code.clone()); } self.code = code; }
+        let sends = self.s.sends();
+        if ctx.input(|i| i.viewport().close_requested()) && !self.s.bye.load(Ordering::Relaxed) && !self.zipped && (self.s.wants() || joined || !self.code.is_empty()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            logln!("asked whether to close");
+            // Whoever closes the window does not want to begin now. And a second X does not give more time.
+            self.s.st().opening = 0;
+            if !self.closing { self.closing_at = now(); }
+            self.closing = true;
+        }
+        // No answer: the person has turned away, and believes it is closed. Then it must not go on sending.
+        if self.closing && self.s.wants() && now() - self.closing_at >= PATIENCE {
+            logln!("no answer to the question: sending stops");
+            self.closing = false;
+            self.s.halt(UNANSWERED);
+            self.s.say(UNANSWERED);
+        }
+        // The host offers their AI: one question in each session.
+        let may = st.host_ai && sends && st.way != Way::Zoom && { let w = self.s.wish(); w.ai == Who::Nobody && w.style != Style::Off };
+        if may && !self.offered && !self.ai_open && st.card == Card::None && !self.closing { (self.offer, self.offered) = (true, true); self.s.say(OFFER); }
+        if !(st.host_ai && sends) && self.s.args.test.card.is_none() { self.offer = false; }
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.tests(&ctx);
         // Fit the board into the window.
         let room = ctx.content_rect().size() * ctx.zoom_factor();
         let z = (room.x / BOARD.x).min(room.y / BOARD.y).clamp(0.4, 4.0);
         if (z - ctx.zoom_factor()).abs() > 0.004 { ctx.set_zoom_factor(z); }
         let room = ctx.content_rect();
         ui.painter().rect_filled(room, 0.0, NAVY);
+        if self.zipped { return self.unzip_card(ui); }
 
         let st = self.s.st().clone();
         let (vr, wants, t) = (self.s.vr_pid().is_some(), self.s.wants(), now());
-        let (lamp, words) = tally(&st, wants, t);
+        let (lamp, words) = sign(&st, wants, t);
+        // Only a button that is there is named.
+        let words = if lamp == Lamp::In && missing(&st, vr).is_none() { format!("{words} Press START SENDING.") } else { words };
         if lamp != self.title {
             self.title = lamp;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(match lamp { Tally::Live => "● ON AIR - Platform Camera", Tally::Next => "NEXT - Platform Camera", Tally::Ready => "Ready - Platform Camera", Tally::Off => "Platform Camera" }.into()));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(if lamp == Lamp::Off { "Platform Camera".into() } else { format!("{}{} - Platform Camera", if lamp == Lamp::Live { "● " } else { "" }, lamp.word()) }));
         }
 
-        let open = self.asking.is_none() && !self.ai_open && st.card == Card::None;
+        let open = self.asking.is_none() && !self.ai_open && !self.closing && !self.offer && st.card == Card::None;
         let inside = self.s.settings().me.joined();
-        self.sign(ui, &st, lamp, &words, t);
-        if inside { self.preview(ui, &st, vr, lamp, open); self.passengers(ui, &st, open); } else { self.outside(ui, &st, open, t); }
-        self.meter(ui, &st, open);
-        self.moves(ui, &st, wants, open, t);
-        self.setup(ui, &st, wants, open, inside, t);
-        self.list(ui, open);
-        self.big_button(ui, &st, vr, wants, open, inside, t);
-        if lamp == Tally::Live {
+        self.board(ui, &st, lamp, &words, t);
+        if inside { self.preview(ui, &st, vr, lamp, open); self.moves(ui, &st, wants, open, t); } else { self.outside(ui, &st, open, t); }
+        self.plate(ui, &st, wants, open, inside, t);
+        if inside && !wants && st.message.is_empty() { self.heads_up(ui, r(640.0, 320.0, 400.0, 48.0), NAVY, CREAM, open); }
+        self.one_thing(ui, &st, open, inside, t);
+        if lamp == Lamp::Live {
             ui.painter().rect_stroke(room, 0.0, Stroke::new(8.0, MELON), StrokeKind::Inside);
         }
+        // STOP stays in reach under the questions that are not about stopping.
+        let ask = self.closing || self.offer;
+        if !(ask && wants) { self.big_button(ui, &st, vr, wants, open, inside, t); }
         if st.card != Card::None { self.place_card(ui, room, &st); }
+        else if self.closing { self.close_card(ui, room, wants); }
         else if let Some(a) = self.asking { self.trust(ui, room, a, t); }
-        else if self.ai_open { self.ai_card(ui, room, &st); }
+        else if self.ai_open { if self.settings_tab { self.settings_card(ui, room, &st, wants, inside, t); } else { self.ai_card(ui, room, &st); } }
+        else if self.offer { self.offer_card(ui, room); }
+        if ask && wants { self.big_button(ui, &st, vr, wants, st.card == Card::None, inside, t); }
     }
 }
 
 impl App {
     /// The tally: a platform departure sign across the whole width.
-    fn sign(&self, ui: &Ui, st: &State, lamp: Tally, words: &str, t: i64) {
+    fn board(&self, ui: &Ui, st: &State, lamp: Lamp, words: &str, t: i64) {
         let p = ui.painter();
-        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(ui.ctx().content_rect().max.x.max(BOARD.x), 112.0));
-        let (fill, ink, word) = match lamp {
-            Tally::Off => (PANEL, DIM, "OFF"),
-            Tally::Ready => (Color32::from_rgb(0x17, 0x3F, 0x4A), MINT, "READY"),
-            Tally::Next => (CREAM, NAVY, "NEXT"),
-            Tally::Live => (MELON, NAVY, "ON AIR"),
+        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(ui.ctx().content_rect().max.x.max(BOARD.x), 150.0));
+        let (fill, ink) = match lamp {
+            Lamp::Off => (PANEL, CREAM),
+            Lamp::Ready => (Color32::from_rgb(0x17, 0x3F, 0x4A), MINT),
+            Lamp::In => (MINT, NAVY),
+            Lamp::Next => (CREAM, NAVY),
+            Lamp::Dark => (CREAM, RUST),
+            Lamp::Live => (MELON, NAVY),
         };
         p.rect_filled(full, 0.0, fill);
         // Lamp: hollow, ring, half, full. Readable without colours too.
-        let c = pos2(62.0, 56.0);
+        let c = pos2(62.0, 62.0);
+        let blink = t / (SECOND / 2) % 2 == 0;
         match lamp {
-            Tally::Off => { p.circle_stroke(c, 22.0, Stroke::new(4.0, LINE)); }
-            Tally::Ready => { p.circle_stroke(c, 22.0, Stroke::new(5.0, ink)); p.circle_filled(c, 8.0, ink); }
-            Tally::Next => {
-                let on = t / (SECOND / 2) % 2 == 0;
+            Lamp::Off => { p.circle_stroke(c, 22.0, Stroke::new(4.0, LINE)); }
+            Lamp::Ready | Lamp::In => { p.circle_stroke(c, 22.0, Stroke::new(5.0, ink)); p.circle_filled(c, 8.0, ink); }
+            Lamp::Next => {
                 p.circle_stroke(c, 22.0, Stroke::new(5.0, ink));
-                if on { p.circle_filled(c, 15.0, MELON); }
+                if blink { p.circle_filled(c, 15.0, MELON); }
             }
-            Tally::Live => {
+            Lamp::Dark => { if blink { p.circle_stroke(c, 22.0, Stroke::new(5.0, ink)); } }
+            Lamp::Live => {
                 let k = (t % (2 * SECOND)) as f32 / SECOND as f32 * std::f32::consts::PI;
                 p.circle_filled(c, 24.0 + 6.0 * k.sin().abs(), ink.gamma_multiply(0.25));
                 p.circle_filled(c, 23.0, ink);
             }
         }
-        fit(ui, pos2(108.0, 46.0), Align2::LEFT_CENTER, 480.0, word, 68.0, true, ink);
-        fit(ui, pos2(110.0, 93.0), Align2::LEFT_CENTER, 490.0, words, 17.0, false, ink);
+        fit(ui, pos2(108.0, 50.0), Align2::LEFT_CENTER, 920.0, lamp.word(), 68.0, true, if lamp == Lamp::Off { DIM } else { ink });
+        let copied = st.join == Join::Waiting && !self.s.wants() && self.code_copied;
+        fit(ui, pos2(110.0, 116.0), Align2::LEFT_CENTER, 920.0, &if copied { format!("{words} Your code is copied.") } else { words.to_string() }, 28.0, true, if lamp == Lamp::Dark { NAVY } else { ink });
+        p.rect_filled(Rect::from_min_max(pos2(0.0, 150.0), pos2(full.max.x, 154.0)), 0.0, if lamp == Lamp::Live { NAVY } else { MELON });
 
-        let b = r(640.0, 14.0, 400.0, 84.0);
-        let empty = st.message.is_empty();
-        p.rect_filled(b, 6.0, if lamp == Tally::Off { NAVY } else { NAVY.gamma_multiply(if lamp == Tally::Ready { 0.6 } else { 1.0 }) });
-        p.text(b.min + vec2(14.0, 9.0), Align2::LEFT_TOP, "FROM THE DIRECTOR", bold(12.0), MINT);
-        if empty && !self.s.wants() {
-            // The first thing to read before anything is sent.
-            p.rect_filled(b, 6.0, CREAM);
-            p.text(b.min + vec2(14.0, 8.0), Align2::LEFT_TOP, "PLEASE READ FIRST", bold(12.0), RUST);
-            wrap(ui, b.min + vec2(14.0, 25.0), b.width() - 24.0, "People in your instance may be seen on the public radio screen: tell them. The auto camera drives your VRChat camera to film the crowd.", bold(14.0), NAVY);
-        }
-        else if empty { p.text(b.min + vec2(14.0, 32.0), Align2::LEFT_TOP, "no message", light(17.0), DIM); }
-        else {
-            let long = st.message.chars().count() > 44;
-            let q = p.with_clip_rect(b.shrink(4.0));
-            let g = q.layout(st.message.clone(), bold(if st.message.chars().count() > 96 { 13.0 } else if long { 16.0 } else { 20.0 }), CREAM, b.width() - 28.0);
-            q.galley(b.min + vec2(14.0, 27.0), g, CREAM);
-        }
-        p.rect_filled(Rect::from_min_max(pos2(0.0, 112.0), pos2(full.max.x, 116.0)), 0.0, if lamp == Tally::Live { NAVY } else { MELON });
+        if st.message.is_empty() { return; }
+        let b = r(640.0, 296.0, 400.0, 84.0);
+        p.rect(b, 6.0, PANEL, Stroke::new(1.5, MINT), StrokeKind::Inside);
+        p.text(b.min + vec2(14.0, 8.0), Align2::LEFT_TOP, "FROM THE HOST", bold(12.0), MINT);
+        let q = p.with_clip_rect(b.shrink(4.0));
+        let lay = |s: f32| q.layout(st.message.clone(), bold(s), CREAM, b.width() - 28.0);
+        let g = [28.0, 24.0, 20.0, 17.0].into_iter().map(lay).find(|g| g.size().y < 58.0).unwrap_or_else(|| lay(13.5));
+        q.galley(b.min + vec2(14.0, 24.0), g, CREAM);
     }
 
-    fn preview(&mut self, ui: &mut Ui, st: &State, vr: bool, lamp: Tally, open: bool) {
-        ui.painter().rect_filled(r(20.0, 130.0, 600.0, 317.25), 0.0, PANEL);
-        let b = r(38.0, 130.0, 564.0, 317.25);
+    fn preview(&mut self, ui: &mut Ui, st: &State, vr: bool, lamp: Lamp, open: bool) {
+        ui.painter().rect_filled(r(20.0, 166.0, 600.0, 317.25), 0.0, PANEL);
+        let b = r(38.0, 166.0, 564.0, 317.25);
         self.picture(ui, st, vr, lamp, b);
         if st.stopped && st.may() == Some(true) {
             let q = r(b.min.x + 60.0, b.center().y - 56.0, b.width() - 120.0, 112.0);
             ui.painter().rect_filled(q, 6.0, CREAM);
             ui.painter().text(q.center() - vec2(0.0, 30.0), Align2::CENTER_CENTER, BACK, bold(21.0), NAVY);
-            let why = missing(st, vr, self.s.latest(3).is_some());
-            if button(ui, r(q.center().x - 150.0, q.center().y - 2.0, 300.0, 42.0), why.unwrap_or("START THE CAMERA AGAIN"), 18.0, MINT, NAVY, open && why.is_none()).clicked() { self.s.start(); }
+            let why = missing(st, vr);
+            if button(ui, r(q.center().x - 150.0, q.center().y - 2.0, 300.0, 42.0), why.unwrap_or("START SENDING AGAIN"), 18.0, MINT, NAVY, open && why.is_none()).clicked() { self.s.start(); }
         }
         // Always there while an AI is switched on: who gets the pictures now.
         if let Some((on, words)) = crate::ai::sign(&self.s) {
@@ -413,7 +526,7 @@ impl App {
         }
     }
 
-    fn picture(&mut self, ui: &mut Ui, st: &State, vr: bool, lamp: Tally, b: Rect) {
+    fn picture(&mut self, ui: &mut Ui, st: &State, vr: bool, lamp: Lamp, b: Rect) {
         let fresh = self.s.latest(3);
         if let Some(f) = &fresh {
             if f.t - self.tex_t >= SECOND / 16 {
@@ -427,12 +540,14 @@ impl App {
         let k = b.width() / W as f32;
         if let (Some(_), Some(x)) = (&fresh, &self.tex) {
             p.image(x.id(), b, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            // What viewers do not see is dimmed; where faces should be is framed.
+            // Whoever holds the camera sees which part goes on air, and where the faces belong. When the program films nobody needs marks.
+            if self.s.settings().style == Style::Off {
             let shade = Color32::from_rgba_unmultiplied(0x10, 0x14, 0x2B, 190);
             let (y0, y1) = (b.min.y + BAND.0 as f32 * k, b.min.y + BAND.1 as f32 * k);
             p.rect_filled(Rect::from_min_max(b.min, pos2(b.max.x, y0)), 0.0, shade);
             p.rect_filled(Rect::from_min_max(pos2(b.min.x, y1), b.max), 0.0, shade);
             for y in [y0, y1] { p.hline(b.x_range(), y, Stroke::new(1.0, CREAM.gamma_multiply(0.6))); }
+            p.text(pos2(b.center().x, (b.min.y + y0) / 2.0 + 1.0), Align2::CENTER_CENTER, "between the lines: what viewers see", light(16.0), CREAM);
             let g = r(b.min.x + GUIDE.0 as f32 * k, b.min.y + GUIDE.1 as f32 * k, GUIDE.2 as f32 * k, GUIDE.3 as f32 * k);
             let line = |c: Color32, w: f32| for q in [[g.left_top(), g.right_top()], [g.right_top(), g.right_bottom()], [g.right_bottom(), g.left_bottom()], [g.left_bottom(), g.left_top()]] {
                 p.extend(Shape::dashed_line(&q, Stroke::new(w, c), 9.0, 7.0));
@@ -442,7 +557,7 @@ impl App {
             let tag = r(g.min.x, g.min.y - 20.0, 88.0, 17.0);
             p.rect_filled(tag, 3.0, NAVY.gamma_multiply(0.75));
             p.text(tag.center(), Align2::CENTER_CENTER, "faces in here", light(13.0), CREAM);
-            p.text(b.right_top() + vec2(-10.0, 8.0), Align2::RIGHT_TOP, "dimmed: photos only, not on air", light(12.0), DIM);
+            }
             if st.holding() {
                 let q = r(b.min.x + 60.0, b.center().y - 34.0, b.width() - 120.0, 68.0);
                 p.rect_filled(q, 6.0, CREAM);
@@ -457,8 +572,8 @@ impl App {
             let q = p.with_clip_rect(b);
             for i in -7..=7 { q.line_segment([c + vec2(i as f32 * 12.0, 40.0), c + vec2(i as f32 * 95.0, 260.0)], Stroke::new(1.0, LINE)); }
             for i in 0..9 { let y = 40.0 + 1.55f32.powi(i) * 5.0; q.hline(b.x_range(), c.y + y, Stroke::new(1.0, LINE)); }
-            p.text(c - vec2(0.0, 44.0), Align2::CENTER_CENTER, if self.s.sends() { "Picture lost" } else { "No picture yet" }, bold(30.0), CREAM);
-            p.text(c - vec2(0.0, 12.0), Align2::CENTER_CENTER, if vr && self.s.sends() { "Viewers see a \"back in a moment\" card. Open the Stream camera again." } else if vr { "Open the camera in VRChat and choose Stream" } else { "VRChat is not running" }, light(17.0), DIM);
+            p.text(c - vec2(0.0, 44.0), Align2::CENTER_CENTER, if self.s.sends() { "No picture" } else { "Your camera is closed" }, bold(30.0), CREAM);
+            p.text(c - vec2(0.0, 12.0), Align2::CENTER_CENTER, if !vr { "VRChat is not running" } else if self.s.sends() || !st.osc_on || st.opening != 0 { "Action Menu > Tools > Camera" } else { "Press START SENDING, then take it out" }, light(22.0), DIM);
             if vr && st.source == Source::None {
                 let others: Vec<_> = st.senders.iter().take(3).collect();
                 if !others.is_empty() && self.s.args.sender.is_none() {
@@ -471,173 +586,132 @@ impl App {
                 }
             }
         }
-        p.rect_stroke(b, 0.0, Stroke::new(if lamp == Tally::Live { 4.0 } else { 1.5 }, if lamp == Tally::Live { MELON } else { LINE }), StrokeKind::Outside);
-            }
-
-    /// The people in this instance, counted here. Only the number goes to the server, also while no picture is sent.
-    fn passengers(&self, ui: &mut Ui, st: &State, open: bool) {
-        let on = self.s.settings().passengers;
-        if button(ui, r(20.0, 455.0, 112.0, 24.0), if on { "COUNT: ON" } else { "COUNT: OFF" }, 13.5, if on { MINT } else { NAVY }, if on { NAVY } else { CREAM }, open).clicked() { self.s.settings().passengers = !on; self.s.save(); }
-        let (words, good) = aboard(st, on);
-        fit(ui, pos2(146.0, 466.5), Align2::LEFT_CENTER, if good { 300.0 } else { 474.0 }, &words, if good { 17.0 } else { 14.5 }, good, if good { CREAM } else { DIM });
-        if good { ui.painter().text(pos2(620.0, 468.0), Align2::RIGHT_CENTER, "only the number is sent", light(14.5), DIM); }
+        p.rect_stroke(b, 0.0, Stroke::new(if lamp == Lamp::Live { 4.0 } else { 1.5 }, if lamp == Lamp::Live { MELON } else { LINE }), StrokeKind::Outside);
     }
 
-    fn meter(&self, ui: &mut Ui, st: &State, open: bool) {
-        let on = self.s.settings().sound;
-        if button(ui, r(20.0, 484.0, 112.0, 24.0), if on { "SOUND: ON" } else { "SOUND: OFF" }, 13.5, if on { MINT } else { NAVY }, if on { NAVY } else { CREAM }, open).clicked() { self.s.settings().sound = !on; self.s.save(); }
-        let p = ui.painter();
-        if !on { p.text(pos2(146.0, 497.0), Align2::LEFT_CENTER, "No sound is sent. Press to send VRChat's sound with the picture.", light(14.5), DIM); return; }
-        let (x0, n) = (146.0, 52);
-        let lit = ((st.db + 60.0) / 60.0 * n as f32).round() as i32;
-        for i in 0..n {
-            let c = if i >= 49 { MELON } else if i >= 40 { CREAM } else { MINT };
-            p.rect_filled(r(x0 + i as f32 * 7.6, 488.0, 5.4, 16.0), 1.0, if i < lit { c } else { PANEL });
-        }
-        let word = if !st.sound_open { "waiting" } else if st.db < -70.0 { "silent" } else if st.db < -45.0 { "quiet" } else if st.db > -5.0 { "very loud" } else { "good" };
-        p.text(pos2(620.0, 496.0), Align2::RIGHT_CENTER, word, light(15.0), DIM);
-    }
-
-    /// Before the director has let us in: what to do, then the code. In the place where the picture will be.
+    /// Before the host has let us in: the name, then the code. In the place where the picture will be.
     fn outside(&mut self, ui: &mut Ui, st: &State, open: bool, t: i64) {
-        let b = r(20.0, 130.0, 600.0, 342.0);
+        let b = r(20.0, 166.0, 600.0, 464.0);
         let p = ui.painter().clone();
         p.rect_filled(b, 6.0, PANEL);
         let me = self.s.settings().me.clone();
         let x = b.min.x + 30.0;
+        if button(ui, r(b.max.x - 134.0, b.max.y - 50.0, 114.0, 32.0), "More...", 14.0, PANEL, DIM, open).clicked() { self.more(); }
         if !me.code.is_empty() {
-            p.text(pos2(x, b.min.y + 24.0), Align2::LEFT_TOP, "YOUR CODE", bold(14.0), MINT);
-            let q = r(x, b.min.y + 48.0, 540.0, 104.0);
+            p.text(pos2(x, 186.0), Align2::LEFT_TOP, "YOUR CODE", bold(14.0), MINT);
+            let q = r(x, 210.0, 540.0, 104.0);
             p.rect_filled(q, 4.0, CREAM);
             p.rect_filled(r(q.min.x, q.max.y - 12.0, q.width(), 12.0), 0.0, MELON);
-            fit(ui, pos2(q.min.x + 22.0, q.min.y + 45.0), Align2::LEFT_CENTER, 388.0, &me.code, 54.0, true, NAVY);
-            let done = t - self.copied < 3 * SECOND && self.copied != 0;
-            if button(ui, r(q.max.x - 112.0, q.min.y + 24.0, 94.0, 44.0), if done { "Copied" } else { "Copy" }, 18.0, NAVY, MINT, open).clicked() { ui.ctx().copy_text(me.code.clone()); self.copied = t; }
-            p.text(pos2(x, b.min.y + 170.0), Align2::LEFT_TOP, "Post this code in the thread.", bold(25.0), CREAM);
-            let words = match &st.join {
-                Join::Trouble(m) => format!("{m} I try again by myself."),
-                _ => "Waiting for the director to accept it. You can close the program meanwhile: the code stays yours for 48 hours. Nothing of your camera is sent yet.".into(),
-            };
-            wrap(ui, pos2(x, b.min.y + 208.0), 540.0, &words, light(16.0), if matches!(st.join, Join::Trouble(_)) { MELON } else { DIM });
+            fit(ui, pos2(q.min.x + 22.0, q.min.y + 45.0), Align2::LEFT_CENTER, 380.0, &me.code, 54.0, true, NAVY);
+            let again = t - self.copied < 3 * SECOND && self.copied != 0;
+            if button(ui, r(q.max.x - 126.0, q.min.y + 24.0, 110.0, 44.0), if again { "Copied again" } else { "Copy" }, 18.0, NAVY, MINT, open).clicked() { self.copy(ui.ctx(), me.code.clone()); self.copied = t; }
+            fit(ui, pos2(x, 334.0), Align2::LEFT_TOP, 540.0, if self.code_copied { "Copied. Paste it to the host (thread or DM)." } else { "Copy it and paste it to the host (thread or DM)." }, 27.0, true, CREAM);
+            let trouble = if let Join::Trouble(m) = &st.join { Some(format!("{m} I try again by myself.")) } else { None };
+            wrap(ui, pos2(x, 382.0), 540.0, trouble.as_deref().unwrap_or("Then wait for the host's yes. You can close the program meanwhile: the code stays yours for 48 hours."), light(20.0), if trouble.is_some() { MELON } else { DIM });
             let turn = (t / (SECOND / 2) % 3) as usize;
-            for i in 0..3 { p.circle_filled(pos2(x + 8.0 + i as f32 * 20.0, b.max.y - 34.0), 5.0, if i == turn { MINT } else { LINE }); }
+            for i in 0..3 { p.circle_filled(pos2(x + 8.0 + i as f32 * 20.0, 480.0), 5.0, if i == turn { MINT } else { LINE }); }
             let sure = t - self.leaving < 4 * SECOND && self.leaving != 0;
-            if button(ui, r(b.max.x - 180.0, b.max.y - 52.0, 150.0, 32.0), if sure { "Sure? Withdraw" } else { "Withdraw" }, 14.0, NAVY, if sure { MELON } else { CREAM }, open).clicked() {
+            if button(ui, r(x, b.max.y - 50.0, 150.0, 32.0), if sure { "Sure? Withdraw" } else { "Withdraw" }, 14.0, PANEL, if sure { MELON } else { DIM }, open).clicked() {
                 if sure { self.s.wish().leave = true; self.leaving = 0; } else { self.leaving = t; }
             }
             return;
         }
-        p.text(pos2(x, b.min.y + 22.0), Align2::LEFT_TOP, "Join the platform", bold(32.0), CREAM);
-        wrap(ui, pos2(x, b.min.y + 66.0), 540.0, "There is no password and nothing to paste. This program makes its own key, asks the director, and gives you a code to post in the thread.", light(16.0), CREAM);
-        let steps = [("1", "Write your name", "a nickname is fine", !name(&self.operator, 24).is_empty()), ("2", "Name your instance", "how it is shown on the screen", !name(&self.instance, 40).is_empty()), ("3", "Press ASK TO JOIN", "you read one page first", false)];
-        for (i, (n, a, c, done)) in steps.into_iter().enumerate() {
-            let y = b.min.y + 140.0 + i as f32 * 38.0;
-            let m = pos2(x + 13.0, y);
-            p.circle(m, 13.0, if done { MINT } else { NAVY }, Stroke::new(2.0, MINT));
-            if done { p.line(vec![m + vec2(-5.0, 0.5), m + vec2(-1.5, 4.5), m + vec2(6.0, -4.5)], Stroke::new(3.0, NAVY)); } else { p.text(m + vec2(0.0, 1.0), Align2::CENTER_CENTER, n, bold(15.0), MINT); }
-            p.text(pos2(x + 40.0, y + 1.0), Align2::LEFT_CENTER, a, bold(18.0), CREAM);
-            p.text(pos2(x + 250.0, y + 1.0), Align2::LEFT_CENTER, c, light(15.0), DIM);
-        }
-        let foot = b.max.y - 66.0;
-        let given = self.s.server_is_given() && self.s.args.test.card.as_deref() != Some("address");
-        if !given {
-            p.text(pos2(x, foot + 2.0), Align2::LEFT_TOP, "SERVER ADDRESS (it stands in the thread)", bold(12.0), MINT);
-            let q = r(x, foot + 18.0, 540.0, 32.0);
-            p.rect(q, 5.0, NAVY, Stroke::new(1.5, if server_address(&self.server).is_some() { LINE } else { MELON }), StrokeKind::Inside);
-            if self.server.is_empty() { p.text(q.left_center() + vec2(12.0, 1.0), Align2::LEFT_CENTER, "https://...", light(16.0), DIM); }
-            let e = TextEdit::singleline(&mut self.server).frame(egui::Frame::NONE).font(light(16.0)).char_limit(200).align(Align2::LEFT_CENTER);
-            if ui.add_enabled_ui(open, |ui| ui.put(q.shrink2(vec2(12.0, 2.0)), e)).inner.changed() { self.keep(); }
-        }
+        fit(ui, pos2(x, 186.0), Align2::LEFT_TOP, 540.0, "Show your party on the radio screen", 32.0, true, CREAM);
+        p.text(pos2(x, 247.0), Align2::LEFT_TOP, "YOUR NAME", bold(14.0), MINT);
+        let q = r(x, 270.0, 540.0, 60.0);
+        p.rect(q, 6.0, NAVY, Stroke::new(2.0, MELON), StrokeKind::Inside);
+        if self.operator.is_empty() { p.text(q.left_center() + vec2(18.0, 1.0), Align2::LEFT_CENTER, "type a nickname", light(26.0), DIM); }
+        let id = Id::unique("your name");
+        let e = TextEdit::singleline(&mut self.operator).id(id).frame(egui::Frame::NONE).font(bold(30.0)).char_limit(24).align(Align2::LEFT_CENTER);
+        if ui.add_enabled_ui(open, |ui| ui.put(q.shrink2(vec2(16.0, 6.0)), e)).inner.changed() { self.keep(); }
+        // The cursor is in it from the start.
+        if open && !self.focused { self.focused = true; ui.memory_mut(|m| m.request_focus(id)); }
+        let place = self.s.instance();
+        let private = matches!(st.place, Place::Here(k) if k.private());
+        fit(ui, pos2(x, 350.0), Align2::LEFT_TOP, 540.0, &if !place.is_empty() { format!("Instance: {place}") } else if private { "Instance: private, its name is not sent".into() } else if self.s.vr_pid().is_some() { "Instance: not known yet".into() } else { "Instance: filled in when VRChat runs".into() }, 20.0, false, DIM);
         let (text, ink) = match &st.join {
             Join::Asking => ("Asking the server...".to_string(), MINT),
             Join::Trouble(m) => (format!("{m} I try again by myself."), MELON),
-            Join::Gone(m) => (if m.contains("ask again") { m.clone() } else { format!("{m} You can ask again.") }, MELON),
-            Join::Refused(m) => (m.clone(), MELON),
+            // The reason stands in the big sign.
+            Join::Gone(m) if !m.contains("ask again") => ("You can ask again.".into(), CREAM),
             _ => (String::new(), DIM),
         };
-        if !text.is_empty() { wrap(ui, pos2(x, if given { foot + 12.0 } else { foot - 22.0 }), 540.0, &text, bold(16.0), ink); }
+        if !text.is_empty() {
+            let h = wrap(ui, pos2(x, 404.0), 540.0, &text, bold(26.0), ink);
+            if st.join_fails >= 2 && matches!(st.join, Join::Trouble(_) | Join::Asking) { wrap(ui, pos2(x, 412.0 + h), 540.0, "Still nothing? Tell the host, or check the address under More.", light(22.0), CREAM); }
+        }
     }
 
+    /// Who moves the camera, what it does now, and the small things.
     fn moves(&mut self, ui: &mut Ui, st: &State, wants: bool, open: bool, t: i64) {
-        let b = r(20.0, 516.0, 600.0, 114.0);
-        ui.painter().rect_filled(b, 6.0, PANEL);
-        ui.painter().text(b.min + vec2(14.0, 12.0), Align2::LEFT_TOP, "AUTO CAMERA", bold(14.0), CREAM);
-        let (now_on, chosen) = (self.s.wish().style, self.s.settings().style);
-        for (i, (l, s, w)) in [("I hold it", Style::Off, 78.0), ("Gentle", Style::Gentle, 66.0), ("Party", Style::Party, 62.0)].into_iter().enumerate() {
-            let on = s == now_on && (s != Style::Off || chosen == Style::Off);
-            let rect = r(b.min.x + 14.0 + [0.0, 82.0, 152.0][i], b.min.y + 34.0, w, 38.0);
-            let pick = button(ui, rect, l, 16.0, if on { MINT } else { NAVY }, if on { NAVY } else { CREAM }, open).clicked();
-            // Chosen, but resting until something is sent.
-            if !on && s == chosen { ui.painter().rect_stroke(rect, 6.0, Stroke::new(2.5, MINT), StrokeKind::Inside); }
-            if pick {
-                self.s.settings().style = s;
-                self.s.save();
-                // While nothing is sent, a press on the chosen style tries it out.
-                if wants || s == Style::Off || s == chosen { self.s.wish().style = s; }
-                self.s.st().cam_note.clear();
+        let b = r(20.0, 494.0, 600.0, 136.0);
+        let films = self.s.settings().style != Style::Off && st.way != Way::Stuck;
+        // Something to read or to answer comes instead of the buttons.
+        if wants && (st.stuck_note || st.ask_flying) {
+            ui.painter().rect_filled(b, 6.0, CREAM);
+            if st.stuck_note {
+                let words = if st.pose.is_some() { "Your camera stays where you put it. Flying needs VRC+. Your picture is still sent." } else { "Your camera stays where you put it. Another program uses VRChat's OSC port, so I can only fly it with VRC+. Your picture is still sent." };
+                wrap(ui, b.min + vec2(20.0, 14.0), 440.0, words, bold(if st.pose.is_some() { 27.0 } else { 21.0 }), NAVY);
+                if button(ui, r(b.max.x - 128.0, b.center().y - 28.0, 108.0, 56.0), "OK", 26.0, MINT, NAVY, open).clicked() { self.s.st().stuck_note = false; }
+            } else {
+                ui.painter().text(b.center_top() + vec2(0.0, 32.0), Align2::CENTER_CENTER, "Is your camera flying around?", bold(30.0), NAVY);
+                let mut say = |x: f32, w: f32, l: &str| button(ui, r(b.min.x + x, b.min.y + 66.0, w, 54.0), l, 24.0, MINT, NAVY, open).clicked();
+                let (yes, no) = (say(20.0, 180.0, "YES"), say(216.0, 364.0, "NO, IT STANDS STILL"));
+                if yes || no { self.s.wish().flies = Some(yes); }
             }
+            return;
         }
-        let style = now_on;
-        if button(ui, r(b.min.x + 234.0, b.min.y + 34.0, 70.0, 38.0), "MARK", 16.0, if st.marked || chosen == Style::Off { NAVY } else { CREAM }, if st.marked || chosen == Style::Off { CREAM } else { NAVY }, open && chosen != Style::Off && st.osc_on && st.source != Source::None).clicked() { self.s.wish().mark = true; }
-        if button(ui, r(b.min.x + 310.0, b.min.y + 34.0, 96.0, 38.0), "STOP NOW", 16.0, if st.cam_active { MELON } else { NAVY }, if st.cam_active { NAVY } else { CREAM }, open && st.cam_active).clicked() { self.s.wish().halt += 1; }
-        if button(ui, r(b.min.x + 434.0, b.min.y + 34.0, 152.0, 38.0), "TAKE PHOTO", 16.0, NAVY, CREAM, open && wants).clicked() { self.s.take_photo(false); }
+        ui.painter().rect_filled(b, 6.0, PANEL);
+        for (x, w, l, auto) in [(12.0, 240.0, "THE PROGRAM FILMS", true), (260.0, 142.0, "YOU HOLD IT", false)] {
+            // Lit is only what is true: not THE PROGRAM FILMS while the camera is held still.
+            let on = films == auto && !(auto && wants && self.s.wish().style == Style::Off);
+            if button(ui, r(b.min.x + x, b.min.y + 10.0, w, 46.0), l, 20.0, if on { MINT } else { NAVY }, if on { NAVY } else { CREAM }, open).clicked() { self.films(auto); }
+        }
+        let flies = st.cam_active;
+        // Not in the colour of STOP SENDING: it does not end anything.
+        if button(ui, r(b.max.x - 180.0, b.min.y + 10.0, 168.0, 46.0), "HOLD STILL", 20.0, NAVY, CREAM, open && flies).clicked() { self.s.still(); }
+        let style = self.s.wish().style;
+        fit(ui, pos2(b.min.x + 14.0, b.min.y + 77.0), Align2::LEFT_CENTER, 572.0, &flight(st, films, wants, style, t), 24.0, true, CREAM);
+        let y = b.max.y - 38.0;
+        if button(ui, r(b.min.x + 12.0, y, 176.0, 30.0), "Set the middle here", 15.0, PANEL, CREAM, open && flies && films && st.osc_on && st.way != Way::Zoom).clicked() { self.s.wish().mark = true; }
+        if button(ui, r(b.min.x + 196.0, y, 200.0, 30.0), "Send a photo to the host", 15.0, PANEL, CREAM, open && wants).clicked() { self.s.take_photo(false); }
+        // With an AI switched on this says how it is.
         let ai = self.s.wish().ai != Who::Nobody;
-        let short = if !st.ai.lack.is_empty() { "AI: waiting" } else { match st.ai.turn { Who::Host => "AI: host", Who::Own => "AI: yours", Who::App => "AI: your app", Who::Nobody => "AI: on" } };
-        let ended = !ai && !st.ai.note.is_empty() && now() - st.ai.ended < 60 * SECOND;
-        if button(ui, r(b.min.x + 294.0, b.min.y + 7.0, 110.0, 22.0), if ai { short } else if ended { "AI: ended" } else { "Advanced..." }, 12.5, if ai && st.ai.lack.is_empty() { MINT } else if ai || ended { MELON } else { PANEL }, if ai || ended { NAVY } else { DIM }, open).clicked() { self.open_ai(); }
-        let ai_words = if ai && !st.ai.lack.is_empty() { st.ai.lack.clone() } else if (ai || ended) && !st.ai.note.is_empty() { st.ai.note.clone() } else if ai && !st.ai.last.is_empty() { format!("AI: {}", st.ai.last) } else { String::new() };
-        let note = if !st.cam_note.is_empty() { st.cam_note.as_str() }
-            else if chosen != Style::Off && !st.osc_on { "Needs OSC: in VRChat, Action Menu > Options > OSC > Enabled." }
-            else if style != Style::Off && !ai_words.is_empty() { ai_words.as_str() }
-            else if style != Style::Off { if st.marked { "Films everybody around the marked spot. Your thumbsticks stay yours." } else { "Stand in the middle of the crowd, face the stage, press MARK. You have six seconds." } }
-            else if st.cam_active { "Going back to where you put the camera." }
-            else if chosen == Style::Off { "You hold the camera. The program only sends its picture and controls nothing." }
-            else { "Films the crowd from fixed places when you start sending. Press again to try it now." };
-        let photo = st.photo_note.as_ref().filter(|(_, at)| t - at < 8 * SECOND).map(|x| x.0.as_str());
-        ui.painter().vline(b.min.x + 419.0, b.min.y + 14.0..=b.max.y - 14.0, Stroke::new(1.0, LINE));
-        wrap(ui, b.min + vec2(14.0, 78.0), 396.0, note, light(13.5), DIM);
-        wrap(ui, b.min + vec2(434.0, 78.0), 156.0, photo.unwrap_or(if wants { "Goes to the director first." } else { "Works while you send." }), light(12.5), if photo.is_some() { MINT } else { DIM });
+        let (label, ink) = if ai && !st.ai.lack.is_empty() { ("AI waits, more...", MELON) } else if ai { ("AI is on, more...", MINT) } else { ("More...", CREAM) };
+        if button(ui, r(b.max.x - 172.0, y, 160.0, 30.0), label, 15.0, PANEL, ink, open).clicked() { if ai { self.open_ai(); } else { self.more(); } }
     }
 
-    /// Who, which camera, and the station's name plate.
-    fn setup(&mut self, ui: &mut Ui, st: &State, wants: bool, open: bool, inside: bool, t: i64) {
-        let x = 640.0;
-        let mut changed = false;
-        let asked = inside || !self.s.settings().me.code.is_empty();
-        let who = r(x, 130.0, if inside { 216.0 } else { 400.0 }, 32.0);
-        ui.painter().rect_filled(who, 5.0, PANEL);
-        if asked { fit(ui, who.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, who.width() - 24.0, &self.operator, 16.0, true, CREAM); }
-        else {
-            if self.operator.is_empty() {
-                ui.painter().rect_stroke(who, 5.0, Stroke::new(1.5, MELON), StrokeKind::Inside);
-                ui.painter().text(who.left_center() + vec2(12.0, 1.0), Align2::LEFT_CENTER, "1. Your name", light(16.0), CREAM);
-            }
-            let e = TextEdit::singleline(&mut self.operator).frame(egui::Frame::NONE).font(bold(16.0)).char_limit(24).align(Align2::LEFT_CENTER);
-            changed |= ui.add_enabled_ui(open, |ui| ui.put(who.shrink2(vec2(12.0, 2.0)), e)).inner.changed();
+    /// The person chooses who moves the camera. The program begins only while something is sent.
+    fn films(&mut self, auto: bool) {
+        {
+            let mut g = self.s.settings();
+            if !auto { g.style = Style::Off; } else if g.style == Style::Off { g.style = Style::Gentle; }
         }
-        if inside {
-            let n = self.s.settings().me.n;
-            let q = r(x + 224.0, 130.0, 176.0, 32.0);
-            ui.painter().rect_filled(q, 5.0, PANEL);
-            ui.painter().text(q.left_center() + vec2(12.0, 1.0), Align2::LEFT_CENTER, format!("Camera {n}"), bold(16.0), MINT);
-            let sure = t - self.leaving < 4 * SECOND && self.leaving != 0;
-            if button(ui, r(q.max.x - 66.0, q.min.y + 4.0, 62.0, 24.0), if sure { "Sure?" } else { "Leave" }, 13.0, NAVY, if sure { MELON } else { CREAM }, open && !wants).clicked() {
-                if sure { self.s.wish().leave = true; self.leaving = 0; } else { self.leaving = t; }
-            }
-        }
+        self.s.save();
+        { let mut st = self.s.st(); st.cam_note.clear(); if auto && (st.way == Way::Stuck || st.way == Way::Zoom && !st.cam_active) { (st.way, st.stuck_note) = (Way::Unknown, false); } }
+        if !auto { self.s.wish().style = Style::Off; } else if self.s.wants() { self.s.film(); }
+    }
 
-        // The plate: name in the middle, the line's colour below it, the next stop to the right.
-        let b = r(x, 172.0, 400.0, 118.0);
+    /// The station's name plate: name in the middle, the line's colour below it, the next stop to the right.
+    fn plate(&mut self, ui: &mut Ui, st: &State, wants: bool, open: bool, inside: bool, t: i64) {
+        let x = 640.0;
+        let b = r(x, 166.0, 400.0, 118.0);
         let p = ui.painter().clone();
         p.rect_filled(b, 4.0, CREAM);
-        let named = !name(&self.instance, 40).is_empty();
-        p.text(b.min + vec2(200.0, 9.0), Align2::CENTER_TOP, if named { "THIS INSTANCE" } else { "2. NAME YOUR INSTANCE" }, bold(11.5), Color32::from_rgb(0x5A, 0x50, 0x4C));
+        let brown = Color32::from_rgb(0x5A, 0x50, 0x4C);
+        let head = if inside { format!("THIS INSTANCE - CAMERA {}", self.s.settings().me.n) } else { "THIS INSTANCE".into() };
+        p.text(b.min + vec2(200.0, 9.0), Align2::CENTER_TOP, head, bold(12.0), brown);
         let line = r(x + 14.0, b.min.y + 24.0, 372.0, 44.0);
+        let own = self.s.instance();
+        // What the log says stands there like a typed name; whoever types another one overrules it until the field is empty again.
+        if self.instance.is_empty() || wants {
+            let private = matches!(st.place, Place::Here(k) if k.private());
+            if own.is_empty() || private && !st.anyway { p.text(line.center(), Align2::CENTER_CENTER, if private { "private, not named" } else if self.s.vr_pid().is_some() { "type a name if you like" } else { "filled in when VRChat runs" }, light(21.0), Color32::from_rgb(0x72, 0x66, 0x5E)); }
+            else { fit(ui, line.center(), Align2::CENTER_CENTER, line.width(), &own, 33.0, true, NAVY); }
+        }
         let size = match self.instance.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>() { 0..=18 => 33.0, 19..=26 => 25.0, 27..=40 => 17.0, _ => 13.0 };
-        if self.instance.is_empty() { p.text(line.center(), Align2::CENTER_CENTER, "for example: Rooftop 03", light(19.0), Color32::from_rgb(0x85, 0x78, 0x6E)); }
         let e = TextEdit::singleline(&mut self.instance).frame(egui::Frame::NONE).font(bold(size)).text_color(NAVY).align(Align2::CENTER_CENTER).char_limit(40);
-        if wants { fit(ui, line.center(), Align2::CENTER_CENTER, line.width(), &name(&self.instance, 40), size, true, NAVY); }
-        else { changed |= ui.add_enabled_ui(open, |ui| ui.put(line, e)).inner.changed(); }
+        if !wants && ui.add_enabled_ui(open, |ui| ui.put(line, e)).inner.changed() { self.keep(); }
         // The band with its square and its arrow.
         let y = b.min.y + 72.0;
         p.rect_filled(r(x, y, 386.0, 14.0), 0.0, MELON);
@@ -651,47 +725,43 @@ impl App {
             }
             None => { p.text(pos2(b.center().x, foot), Align2::CENTER_CENTER, "the next midnight shows here", light(14.0), Color32::from_rgb(0x6E, 0x63, 0x5C)); }
         }
-        if changed { self.keep(); }
     }
 
-    fn list(&mut self, ui: &mut Ui, open: bool) {
-        let all: Vec<Check> = checks::list(&self.s);
-        let first = |l| all.iter().position(|c| c.level == l);
-        let auto = first(Level::Bad).or(first(Level::Warn));
-        let chosen = self.open_row.filter(|&i| all.get(i).is_some_and(|c| !c.text.is_empty() && c.level != Level::Ok)).or(auto);
-        let x = 640.0;
-        let mut y = 302.0;
-        for (i, c) in all.iter().enumerate() {
-            let row = r(x, y, 400.0, 24.0);
-            let p = ui.painter().clone();
-            let m = pos2(x + 13.0, y + 12.0);
-            match c.level {
-                Level::Ok => { p.line(vec![m + vec2(-6.0, 0.5), m + vec2(-1.5, 5.0), m + vec2(7.0, -5.0)], Stroke::new(3.0, MINT)); }
-                Level::Wait => { p.circle_stroke(m, 5.0, Stroke::new(1.5, DIM)); }
-                Level::Warn => { p.add(Shape::convex_polygon(vec![m + vec2(0.0, -8.0), m + vec2(9.0, 7.0), m + vec2(-9.0, 7.0)], CREAM, Stroke::NONE)); p.text(m + vec2(0.0, 1.5), Align2::CENTER_CENTER, "!", bold(12.0), NAVY); }
-                Level::Bad => { p.circle_filled(m, 8.5, MELON); for s in [-1.0, 1.0] { p.line_segment([m + vec2(-3.5, -3.5 * s), m + vec2(3.5, 3.5 * s)], Stroke::new(2.2, NAVY)); } }
+    /// What to tell the people around, as long as the person has not begun to send: that is when they need it.
+    fn heads_up(&mut self, ui: &mut Ui, at: Rect, fill: Color32, ink: Color32, open: bool) {
+        let done = self.heads_up != 0 && now() - self.heads_up < 4 * SECOND;
+        if button(ui, at, if done { "Copied. Paste it into VRChat's chat" } else { "Copy the heads-up for your friends" }, 19.0, fill, ink, open).clicked() {
+            let sound = self.s.settings().sound;
+            self.put(ui.ctx(), if sound { CHAT_SOUND } else { CHAT_LINE }.into());
+            self.heads_up = now();
+        }
+    }
+
+    /// The first thing that is wrong, and what to do about it. Before the host's yes only what can be made ready meanwhile.
+    fn one_thing(&mut self, ui: &mut Ui, st: &State, open: bool, inside: bool, t: i64) {
+        if !inside && self.s.settings().me.code.is_empty() { return; }
+        let b = r(640.0, 392.0, 400.0, 140.0);
+        let p = ui.painter().clone();
+        let Some(c) = checks::first(&self.s).filter(|c| inside || c.fix.is_none()) else {
+            if inside && st.server == Server::Ok && st.may() == Some(true) && !st.ask_flying && !st.stuck_note && st.dark_at == 0 {
+                let m = pos2(662.0, 462.0);
+                p.line(vec![m + vec2(-9.0, 1.0), m + vec2(-2.0, 8.0), m + vec2(11.0, -8.0)], Stroke::new(4.5, MINT));
+                p.text(pos2(688.0, 463.0), Align2::LEFT_CENTER, "Everything works.", light(24.0), CREAM);
             }
-            let ink = match c.level { Level::Ok => CREAM, Level::Wait => DIM, _ => CREAM };
-            let bad = matches!(c.level, Level::Bad | Level::Warn);
-            p.text(pos2(x + 32.0, y + 12.5), Align2::LEFT_CENTER, c.title, if bad { bold(16.0) } else { light(16.0) }, ink);
-            if chosen == Some(i) {
-                y += 24.0;
-                let w = if c.fix.is_some() { 254.0 } else { 362.0 };
-                let mut h = wrap(ui, pos2(x + 32.0, y), w, &c.text, light(14.0), if c.level == Level::Bad { MELON } else { CREAM });
-                if let Some(f) = c.fix {
-                    let l = match f { Fix::OpenCamera => "Open it for me", Fix::UseWindow => "Use game window" };
-                    if button(ui, r(x + 292.0, y - 6.0, 108.0, 30.0), l, 13.5, MINT, NAVY, open).clicked() {
-                        let mut w = self.s.wish();
-                        match f { Fix::OpenCamera => w.open_camera = true, Fix::UseWindow => w.window = true }
-                    }
-                    h = h.max(28.0);
-                }
-                y += h + 5.0;
-            } else {
-                if bad && ui.interact(row, Id::unique(("row", i)), Sense::click()).clicked() { self.open_row = Some(i); }
-                if c.level == Level::Ok && !c.text.is_empty() { p.text(pos2(x + 400.0, y + 12.5), Align2::RIGHT_CENTER, &c.text, light(13.0), DIM); }
-                if bad { p.text(pos2(x + 400.0, y + 12.5), Align2::RIGHT_CENTER, "show", light(13.0), DIM); }
-                y += 24.0;
+            return;
+        };
+        p.rect_filled(b, 6.0, PANEL);
+        p.rect_filled(r(b.min.x, b.min.y, 6.0, b.height()), 0.0, MELON);
+        // START was pressed and this is in the way.
+        if self.nudge != 0 && t - self.nudge < 2 * SECOND && t / (SECOND / 4) % 2 == 0 { p.rect_stroke(b, 6.0, Stroke::new(4.0, CREAM), StrokeKind::Inside); }
+        let (x, w) = (b.min.x + 20.0, b.width() - 32.0);
+        fit(ui, pos2(x, b.min.y + 10.0), Align2::LEFT_TOP, w, &c.title, 26.0, true, CREAM);
+        let room = b.height() - 48.0 - if c.fix.is_some() { 52.0 } else { 6.0 };
+        let size = [24.0, 22.0, 20.0, 18.0].into_iter().find(|s| p.layout(c.text.clone(), light(*s), CREAM, w).size().y <= room).unwrap_or(16.0);
+        wrap(ui, pos2(x, b.min.y + 44.0), w, &c.text, light(size), CREAM);
+        if let Some(f) = c.fix {
+            if button(ui, r(x, b.max.y - 52.0, 210.0, 44.0), match f { Fix::ShowCamera => "Show it again", Fix::UseWindow => "Use game window" }, 20.0, MINT, NAVY, open).clicked() {
+                match f { Fix::ShowCamera => self.s.st().opening = now(), Fix::UseWindow => self.s.wish().window = true }
             }
         }
     }
@@ -701,32 +771,121 @@ impl App {
         if wants {
             if button(ui, b, "STOP SENDING", 28.0, MELON, NAVY, open).clicked() { self.s.halt(""); }
         } else if !inside {
-            let why = if !self.s.settings().me.code.is_empty() { Some("Waiting for the director") }
-                else if self.s.server().is_empty() { Some("Write the server address") }
-                else if name(&self.operator, 24).is_empty() { Some("1. Write your name") }
-                else if name(&self.instance, 40).is_empty() { Some("2. Name your instance") }
+            if self.s.server().is_empty() {
+                if button(ui, b, "SET THE SERVER ADDRESS", 24.0, MINT, NAVY, open).clicked() { self.more(); }
+                return;
+            }
+            let why = if !self.s.settings().me.code.is_empty() { Some("Waiting for the host") }
+                else if name(&self.operator, 24).is_empty() { Some("Type your name") }
                 else if self.s.wish().join { Some("Asking...") }
-                else if matches!(st.join, Join::Refused(_)) { Some("The director said no") } else { None };
-            if button(ui, b, why.unwrap_or("ASK TO JOIN"), if why.is_some() { 21.0 } else { 28.0 }, MINT, NAVY, open && why.is_none()).clicked() { self.asking = Some(Ask::Join); }
+                else if matches!(st.join, Join::Refused(_)) { Some("The host said no") } else { None };
+            if button(ui, b, why.unwrap_or("ASK TO JOIN"), if why.is_some() { 26.0 } else { 28.0 }, MINT, NAVY, open && why.is_none()).clicked() { self.asking = Some(Ask::Join); }
+        } else if st.opening != 0 {
+            if button(ui, b, "CANCEL", 28.0, MELON, NAVY, open).clicked() { self.s.halt(""); }
         } else {
-            let why = if name(&self.instance, 40).is_empty() { Some("Name your instance") } else { missing(st, vr, self.s.latest(3).is_some()) };
-            if button(ui, b, why.unwrap_or("START SENDING"), if why.is_some() { 21.0 } else { 28.0 }, MINT, NAVY, open && why.is_none()).clicked() {
-                if self.s.consent.load(Ordering::Relaxed) { self.s.start(); } else { self.asking = Some(Ask::Send); }
+            let why = missing(st, vr);
+            if button(ui, b, why.unwrap_or("START SENDING"), if why.is_some() { 26.0 } else { 28.0 }, MINT, NAVY, open && why.is_none()).clicked() {
+                if self.s.consent.load(Ordering::Relaxed) { self.begin(); } else { self.asking = Some(Ask::Send); }
             }
         }
         let (text, ink) = match &st.sending {
-            _ if !st.encoder_error.is_empty() => (st.encoder_error.clone(), MELON),
-            _ if !wants && !st.notice.is_empty() => (st.notice.clone(), MELON),
-            Sending::On => (format!("Sending {:.1} Mbit/s, {:.0} pictures a second, {} encoder", st.kbps as f32 / 1000.0, st.sent_fps, encode::friendly(&st.encoder)), DIM),
+            Sending::On if st.dark_at != 0 => return, // the big word says NO PICTURE
+            Sending::On => (if st.sent_fps > 26.0 { "Sending well." } else { "Sending, but slowly." }.to_string(), DIM),
             Sending::Starting => ("Connecting to the server...".into(), DIM),
-            Sending::Retry { at, why } => (format!("{} Trying again{}.", sentence(why), match (at - t) / SECOND { n if n > 0 => format!(" in {} s", n + 1), _ => " now".into() }), MELON),
-            Sending::Off if inside && st.place == Place::Blind => ("I cannot read VRChat's log, so I cannot notice when you go to a private instance.".into(), MELON),
-            _ if wants && st.may() != Some(true) => ("Nothing is sent until I know which instance this is.".into(), DIM),
-            Sending::Off if inside => ("You are in. Before the first picture leaves, you are asked once more.".into(), DIM),
+            Sending::Retry { at, .. } => (format!("Trying again{}.", match (at - t) / SECOND { n if n > 0 => format!(" in {} s", n + 1), _ => " now".into() }), MELON),
+            Sending::Off if inside || !self.s.settings().me.code.is_empty() => return,
             Sending::Off => ("Nothing is sent before you have read what it is.".into(), DIM),
         };
-        let g = ui.painter().layout(text, light(13.0), ink, 400.0);
-        ui.painter().galley(pos2(640.0, if g.size().y > 20.0 { 604.0 } else { 610.0 }), g, ink);
+        fit(ui, pos2(640.0, 606.0), Align2::LEFT_TOP, 400.0, &text, 20.0, false, ink);
+    }
+
+    /// START, after the page was read.
+    fn begin(&mut self) {
+        self.s.start();
+        let st = self.s.st();
+        if !self.s.wants() && st.opening == 0 && st.card == Card::None { self.nudge = now(); }
+    }
+
+    fn agree(&mut self) {
+        let Some(ask) = self.asking.take() else { return };
+        self.s.consent.store(true, Ordering::Relaxed);
+        match ask {
+            Ask::Join => { logln!("page read, asking to join"); self.s.wish().join = true; }
+            Ask::Send => { logln!("consent confirmed"); self.begin(); }
+        }
+    }
+
+    /// Into the clipboard. Tests leave it alone: it belongs to whoever sits at this PC.
+    fn put(&self, ctx: &egui::Context, text: String) {
+        let t = &self.s.args.test;
+        if t.hide && !t.clipboard { logln!("a test: not into the clipboard"); } else { ctx.copy_text(text); }
+    }
+    fn copy(&mut self, ctx: &egui::Context, code: String) { self.put(ctx, code); self.code_copied = true; logln!("the code is in the clipboard"); }
+
+    fn close(&mut self, ctx: &egui::Context) {
+        self.s.halt("");
+        self.s.bye.store(true, Ordering::Relaxed);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+    fn background(&mut self, ctx: &egui::Context) {
+        self.closing = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        logln!("goes on in the background");
+        self.s.say(BACKGROUND);
+    }
+    fn answer(&mut self, yes: bool) {
+        self.offer = false;
+        logln!("the host's AI: {}", if yes { "yes" } else { "no" });
+        if yes { self.s.wish().ai = Who::Host; self.s.st().ai.note.clear(); }
+    }
+
+    /// A light card over everything else.
+    fn card(&self, ui: &Ui, room: Rect, b: Rect, title: &str) -> f32 {
+        ui.painter().rect_filled(room, 0.0, Color32::from_rgba_unmultiplied(6, 8, 20, 225));
+        ui.painter().rect_filled(b, 8.0, CREAM);
+        ui.painter().rect_filled(r(b.min.x, b.min.y, b.width(), 8.0), 0.0, MELON);
+        b.min.y + 32.0 + wrap(ui, b.min + vec2(30.0, 32.0), b.width() - 60.0, title, bold(30.0), NAVY) + 14.0
+    }
+
+    /// X was pressed. Nobody should think it is closed while it sends, or the other way round.
+    fn close_card(&mut self, ui: &mut Ui, room: Rect, wants: bool) {
+        let b = r(170.0, 170.0, 720.0, 260.0);
+        let y = self.card(ui, room, b, if wants { "You are still being sent. Stop and close?" } else { "Close Platform Camera?" });
+        let q = |x: f32, w: f32| r(b.min.x + x, b.max.y - 88.0, w, 60.0);
+        let ctx = ui.ctx().clone();
+        let mut back = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if wants {
+            let left = ((PATIENCE - (now() - self.closing_at)) / SECOND + 1).clamp(0, 15);
+            wrap(ui, pos2(b.min.x + 30.0, y), b.width() - 60.0, &format!("Without an answer I stop sending in {left} s."), light(24.0), NAVY);
+            if button(ui, q(30.0, 230.0), "STOP AND CLOSE", 22.0, MINT, NAVY, true).clicked() { self.close(&ctx); }
+            if button(ui, q(274.0, 306.0), "Keep sending in the background", 22.0, CREAM, NAVY, true).clicked() { self.background(&ctx); }
+            back |= button(ui, q(594.0, 96.0), "Back", 22.0, CREAM, NAVY, true).clicked();
+        } else {
+            wrap(ui, pos2(b.min.x + 30.0, y), b.width() - 60.0, if self.s.settings().me.joined() { "Your place stays yours. Next time you only press START SENDING." } else { "Your code stays yours for 48 hours. Open the program again to see the host's yes." }, light(22.0), NAVY);
+            if button(ui, q(30.0, 230.0), "CLOSE", 22.0, MINT, NAVY, true).clicked() { self.close(&ctx); }
+            back |= button(ui, q(274.0, 230.0), "Keep it open", 22.0, CREAM, NAVY, true).clicked();
+        }
+        if back { self.closing = false; }
+    }
+
+    /// The host's AI, with one clear yes. The same promise as in its tab.
+    fn offer_card(&mut self, ui: &mut Ui, room: Rect) {
+        let b = r(170.0, 166.0, 720.0, 340.0);
+        let y = self.card(ui, room, b, "Let the host's AI pick your camera shots?");
+        wrap(ui, pos2(b.min.x + 30.0, y), b.width() - 60.0, "A small still picture of your instance, with the people in it, goes through the host's server to Anthropic every few seconds. No sound. It can only choose the next camera move. The host pays.", light(23.0), NAVY);
+        // As on the other cards: the careful answer is the coloured one.
+        let no = button(ui, r(b.min.x + 30.0, b.max.y - 84.0, 330.0, 56.0), "NO THANKS", 24.0, MINT, NAVY, true).clicked();
+        let yes = button(ui, r(b.min.x + 376.0, b.max.y - 84.0, 240.0, 56.0), "Yes, let it look", 22.0, CREAM, NAVY, true).clicked();
+        let no = no || ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if yes || no { self.answer(yes); }
+    }
+
+    /// Started from inside the zip: nothing else makes sense before it is unpacked.
+    fn unzip_card(&self, ui: &mut Ui) {
+        let b = r(170.0, 130.0, 720.0, 380.0);
+        let y = self.card(ui, ui.ctx().content_rect(), b, "Unzip first");
+        wrap(ui, pos2(b.min.x + 30.0, y), b.width() - 60.0, "Right-click PlatformCamera.zip > Extract All. Then start PlatformCamera.exe in the new folder.", bold(30.0), NAVY);
+        if button(ui, r(b.min.x + 30.0, b.max.y - 88.0, 230.0, 60.0), "CLOSE", 24.0, MINT, NAVY, true).clicked() { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close); }
     }
 
     /// The camera and private instances: what happened, or a question that the person answers for this one visit.
@@ -737,13 +896,13 @@ impl App {
         p.rect_filled(b, 8.0, CREAM);
         p.rect_filled(r(b.min.x, b.min.y, b.width(), 8.0), 0.0, MELON);
         let (title, text, left, right) = match st.card {
-            Card::Sure => ("Does everyone here know they can be seen on the stream?", "This is a private instance. Your yes holds only until you leave it, and the director sees that the picture comes from a private one.", "Yes, send", "NO, KEEP IT OFF"),
-            Card::Blind => ("I cannot read VRChat's log, so I cannot notice private instances.", "Please stop the camera yourself before you go to one. If you want me to do it: switch on Logging in VRChat's settings and start VRChat again.", "Start anyway", "NOT NOW"),
+            Card::Sure => ("Does everyone here know they can be seen on the stream?", "This is a private instance. Your yes holds only until you leave it, and the host sees that the picture comes from a private one.", "Yes, send", "NO, KEEP IT OFF"),
+            Card::Blind => ("I cannot read VRChat's log, so I cannot notice private instances.", "Please press STOP SENDING yourself before you go to one. If you want me to do it: Settings > Debug > Logging: Full, then start VRChat again.", "Start anyway", "NOT NOW"),
             _ => { let (a, b) = stopped(st.place); (a, b, "KEEP IT OFF", "Send anyway") }
         };
         let (at, w) = (b.min + vec2(36.0, 40.0), b.width() - 72.0);
         let y = wrap(ui, at, w, title, bold(32.0), NAVY);
-        wrap(ui, at + vec2(0.0, y + 16.0), w, text, light(18.5), NAVY);
+        wrap(ui, at + vec2(0.0, y + 14.0), w, text, light(23.0), NAVY);
         // The careful answer is the coloured one, and never where the last press was.
         let half = (w - 16.0) / 2.0;
         let mut press = |i: f32, l: &str| button(ui, r(at.x + i * (half + 16.0), b.max.y - 86.0, half, 56.0), l, 22.0, if l.chars().any(char::is_lowercase) { CREAM } else { MINT }, NAVY, true).clicked();
@@ -754,75 +913,126 @@ impl App {
         else if l || r || ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.s.st().card = Card::None; }
     }
 
-    /// One page, in plain words, before anything leaves this PC.
+    /// One page, in plain words, before anything leaves this PC. Every sentence has to be true with the settings as they are.
     fn trust(&mut self, ui: &mut Ui, room: Rect, ask: Ask, t: i64) {
+        let b = r(120.0, 60.0, 820.0, 548.0);
         ui.painter().rect_filled(room, 0.0, Color32::from_rgba_unmultiplied(6, 8, 20, 225));
-        let b = r(120.0, 14.0, 820.0, 612.0);
         let p = ui.painter().clone();
         p.rect_filled(b, 8.0, CREAM);
         p.rect_filled(r(b.min.x, b.min.y + 56.0, b.width(), 8.0), 0.0, MELON);
         p.text(b.min + vec2(28.0, 14.0), Align2::LEFT_TOP, "Before anything leaves this PC", bold(30.0), NAVY);
         let (x, w) = (b.min.x + 28.0, b.width() - 56.0);
-        let (c, cw) = (x + 128.0, w - 128.0);
-        // Asking to join has one more sentence at the end; without it the parts stand further apart.
-        let gap = if ask == Ask::Join { 10.0 } else { 16.0 };
-        let mut y = b.min.y + 76.0;
-        let head = |y: f32, s: &str| { p.text(pos2(x, y + 2.0), Align2::LEFT_TOP, s, bold(13.5), RUST); };
-        let (sound, photos, count, style) = { let g = self.s.settings(); (g.sound, g.photos, g.passengers, g.style) };
-        let tick = |ui: &mut Ui, at: Pos2, on: bool, words: &str, width: f32| {
-            let q = r(at.x, at.y, width, 26.0);
-            let resp = ui.interact(q, Id::unique(("tick", words)), Sense::click());
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, words));
-            let k = r(at.x, at.y + 2.0, 21.0, 21.0);
-            p.rect(k, 4.0, if on { NAVY } else { Color32::WHITE }, Stroke::new(2.0, NAVY), StrokeKind::Inside);
-            if on { p.line(vec![k.min + vec2(5.0, 10.5), k.min + vec2(9.0, 15.0), k.min + vec2(16.0, 6.0)], Stroke::new(3.0, MINT)); }
-            p.text(pos2(at.x + 30.0, at.y + 13.5), Align2::LEFT_CENTER, words, bold(15.5), NAVY);
-            resp.clicked()
-        };
-        head(y, "WHAT IS SENT");
-        y += wrap(ui, pos2(c, y), cw, "The picture of your VRChat camera, your name, and the name of your instance. If you want:", light(15.5), NAVY) + 3.0;
-        if tick(ui, pos2(c, y), sound, "VRChat's sound, with every voice in the instance (off unless you tick it)", cw) { self.s.settings().sound = !sound; self.s.save(); }
-        y += 27.0;
-        if tick(ui, pos2(c, y), photos, "photos, when you press the button or the director asks for one", cw) { self.s.settings().photos = !photos; self.s.save(); }
-        y += 27.0;
-        if tick(ui, pos2(c, y), count, "Count the passengers in my instance (only the number is sent)", cw) { self.s.settings().passengers = !count; self.s.save(); }
-        y += 27.0;
-        y += wrap(ui, pos2(c + 30.0, y), cw - 30.0, "For that the program reads VRChat's own log on this PC, also while your camera is off. Nobody's name leaves it.", light(14.5), NAVY) + gap - 1.0;
-        head(y, "WHERE TO");
+        let g = self.s.settings().clone();
         let host = self.s.server();
-        let host = host.split("://").nth(1).unwrap_or("the server").to_string();
-        y += wrap(ui, pos2(c, y), cw, &format!("To {host}. The director looks at it there and decides what goes on the public radio screen. What goes on air can be watched, and recorded, by anyone."), light(15.5), NAVY) + gap;
-        head(y, "STAYS HERE");
-        y += wrap(ui, pos2(c, y), cw, "The names of the people around you, your microphone, Discord, other windows, your files. No autostart, no updates.", light(15.5), NAVY) + gap;
-        head(y, "YOUR CAMERA");
-        let half = (cw - 12.0) / 2.0;
-        for (i, (l, auto)) in [("The program films the crowd", true), ("I hold the camera myself", false)].into_iter().enumerate() {
-            let sel = (style != Style::Off) == auto;
-            if button(ui, r(c + i as f32 * (half + 12.0), y - 2.0, half, 32.0), l, 15.5, if sel { NAVY } else { CREAM }, if sel { MINT } else { NAVY }, true).clicked() { self.s.settings().style = if auto { Style::Gentle } else { Style::Off }; self.s.save(); }
-        }
-        y += 34.0;
-        y += wrap(ui, pos2(c, y), cw, if style != Style::Off { "While you send, it drives your VRChat camera by OSC, up to 18 m around the crowd you stand in. It films everybody there." } else { "The program only sends what your camera sees and controls nothing." }, light(14.5), NAVY) + gap;
-        head(y, "TO STOP");
-        y += wrap(ui, pos2(c, y), cw, "Press STOP SENDING, or right-click the little lamp next to the clock, or close the program. It ends at once. In a private instance (invite, invite+) it stops by itself and asks you.", light(15.5), NAVY) + gap;
-        head(y, "TELL PEOPLE");
-        let line = if sound { CHAT_SOUND } else { CHAT_LINE };
-        let q = r(c, y, cw, 60.0);
+        let mut y = b.min.y + 78.0;
+        let lines = page(&g, host.split("://").nth(1).unwrap_or("the server"));
+        // As large as there is room for.
+        let size = [24.0, 23.0, 22.0, 21.0].into_iter().find(|s| lines.iter().map(|l| p.layout(l.clone(), light(*s), NAVY, w).size().y + 9.0).sum::<f32>() < 298.0).unwrap_or(20.0);
+        for line in lines { y += wrap(ui, pos2(x, y), w, &line, light(size), NAVY) + 9.0; }
+        let line = if g.sound { CHAT_SOUND } else { CHAT_LINE };
+        p.text(pos2(x, y + 5.0), Align2::LEFT_TOP, "TELL PEOPLE", bold(13.5), RUST);
+        let q = r(x, y + 25.0, w, 62.0);
         p.rect_filled(q, 5.0, NAVY);
-        wrap(ui, q.min + vec2(12.0, 9.0), cw - 122.0, line, light(14.5), CREAM);
+        wrap(ui, q.min + vec2(14.0, 9.0), w - 140.0, line, light(17.0), CREAM);
         let done = t - self.copied < 3 * SECOND && self.copied != 0;
-        if button(ui, r(q.max.x - 98.0, q.center().y - 17.0, 86.0, 34.0), if done { "Copied" } else { "Copy" }, 15.0, MINT, NAVY, true).clicked() { ui.ctx().copy_text(line.into()); self.copied = t; }
-        if ask == Ask::Join { wrap(ui, pos2(c, q.max.y + 11.0), cw, "Now only your name and the name of your instance go out, and the number once you are in. The camera waits until you press START.", light(14.5), NAVY); }
-        let y = b.max.y - 58.0;
-        if button(ui, r(x, y, 130.0, 44.0), "Not now", 17.0, CREAM, NAVY, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.asking = None; }
-        let go = r(b.max.x - 28.0 - 430.0, y, 430.0, 44.0);
-        if button(ui, go, match ask { Ask::Join => "I UNDERSTAND, ASK TO JOIN", Ask::Send => "OK, START SENDING" }, 20.0, MINT, NAVY, true).clicked() {
-            self.asking = None;
-            match ask {
-                Ask::Join => { logln!("page read, asking to join"); self.s.wish().join = true; }
-                Ask::Send => { self.s.consent.store(true, Ordering::Relaxed); logln!("consent confirmed"); self.s.start(); }
+        if button(ui, r(q.max.x - 108.0, q.center().y - 22.0, 96.0, 44.0), if done { "Copied" } else { "Copy" }, 18.0, MINT, NAVY, true).clicked() { self.put(ui.ctx(), line.into()); self.copied = t; }
+        let y = b.max.y - 70.0;
+        if button(ui, r(x, y, 130.0, 52.0), "Not now", 20.0, CREAM, NAVY, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.asking = None; }
+        if button(ui, r(b.max.x - 28.0 - 430.0, y, 430.0, 52.0), match ask { Ask::Join => "OK, ASK TO JOIN", Ask::Send => "OK, START SENDING" }, 26.0, MINT, NAVY, true).clicked() { self.agree(); }
+    }
+
+    fn more(&mut self) { (self.ai_open, self.settings_tab) = (true, true); }
+
+    /// The tabs of the card behind "More...". The AI's only show; just "No AI" acts at once, because it takes something away.
+    fn tabs(&mut self, ui: &mut Ui, st: &State, x: f32, y: f32) {
+        if button(ui, r(x, y, 154.0, 38.0), "Settings", 17.0, if self.settings_tab { NAVY } else { CREAM }, if self.settings_tab { MINT } else { NAVY }, true).clicked() { self.settings_tab = true; }
+        let who = self.s.wish().ai;
+        let offered = st.host_ai || who == Who::Host;
+        if self.ai_tab == Who::Host && !offered { self.ai_tab = Who::Nobody; }
+        for (i, (l, v)) in [("No AI", Who::Nobody), ("My own AI", Who::Own), ("AI from the host", Who::Host)].into_iter().enumerate() {
+            if v == Who::Host && !offered { continue; }
+            let sel = !self.settings_tab && (self.ai_tab == v || (v == Who::Own && self.ai_tab == Who::App));
+            if button(ui, r(x + 170.0 + i as f32 * 165.0, y, 154.0, 38.0), l, 17.0, if sel { NAVY } else { CREAM }, if sel { MINT } else { NAVY }, true).clicked() && !sel {
+                self.settings_tab = false;
+                self.ai_tab = v;
+                self.ai_agreed = false;
+                if v == Who::Nobody && who != Who::Nobody { self.ai_off(); }
             }
         }
     }
+
+    /// What nobody needs on the way in.
+    fn settings_card(&mut self, ui: &mut Ui, room: Rect, st: &State, wants: bool, inside: bool, t: i64) {
+        ui.painter().rect_filled(room, 0.0, Color32::from_rgba_unmultiplied(6, 8, 20, 225));
+        let b = r(170.0, 34.0, 720.0, 572.0);
+        let p = ui.painter().clone();
+        p.rect_filled(b, 8.0, CREAM);
+        p.rect_filled(r(b.min.x, b.min.y + 58.0, b.width(), 8.0), 0.0, MINT);
+        p.text(b.min + vec2(28.0, 15.0), Align2::LEFT_TOP, "More", bold(30.0), NAVY);
+        let (x, w) = (b.min.x + 28.0, b.width() - 56.0);
+        self.tabs(ui, st, x, b.min.y + 80.0);
+        let g = self.s.settings().clone();
+        let mut y = b.min.y + 136.0;
+        let people = aboard(st, g.passengers).0;
+        let rows = [
+            ("SOUND", g.sound, if g.sound { "Everybody near you can be heard on the radio. Tell them.".into() } else { "No sound is sent. Switched on, everybody near you is heard.".into() }),
+            ("PHOTOS", g.photos, if g.photos { "The host may take a still picture while you send.".into() } else { "Only you take photos.".into() }),
+            ("COUNT", g.passengers, people),
+        ];
+        for (i, (l, on, words)) in rows.into_iter().enumerate() {
+            if button(ui, r(x, y, 170.0, 44.0), &format!("{l}: {}", if on { "ON" } else { "OFF" }), 18.0, if on { NAVY } else { CREAM }, if on { MINT } else { NAVY }, true).clicked() {
+                { let mut g = self.s.settings(); match i { 0 => g.sound = !on, 1 => g.photos = !on, _ => g.passengers = !on } }
+                self.s.save();
+            }
+            let h = p.layout(words.clone(), light(18.0), NAVY, w - 190.0).size().y;
+            wrap(ui, pos2(x + 190.0, y + 22.0 - h / 2.0), w - 190.0, &words, light(18.0), NAVY);
+            y += 58.0;
+        }
+        for (i, (l, s)) in [("GENTLE", Style::Gentle), ("PARTY", Style::Party)].into_iter().enumerate() {
+            let on = g.style == s || g.style == Style::Off && s == Style::Gentle;
+            if button(ui, r(x + i as f32 * 88.0, y, 82.0, 44.0), l, 17.0, if on { NAVY } else { CREAM }, if on { MINT } else { NAVY }, g.style != Style::Off).clicked() {
+                self.s.settings().style = s;
+                self.s.save();
+                let mut w = self.s.wish();
+                if w.style != Style::Off { w.style = s; }
+            }
+        }
+        p.text(pos2(x + 190.0, y + 23.0), Align2::LEFT_CENTER, "How often the shot changes. Party: more often.", light(18.0), NAVY);
+        y += 66.0;
+        // The key belongs to one server: the address can change only while there is none.
+        let asked = inside || !g.me.code.is_empty();
+        p.text(pos2(x, y), Align2::LEFT_TOP, if asked { "SERVER ADDRESS (to change it, leave first)" } else { "SERVER ADDRESS (stands in the thread)" }, bold(13.0), RUST);
+        let q = r(x, y + 20.0, w, 44.0);
+        let now_used = self.s.server();
+        p.rect(q, 5.0, if asked { CREAM } else { Color32::WHITE }, Stroke::new(1.5, if now_used.is_empty() { MELON } else { NAVY }), StrokeKind::Inside);
+        if asked || self.server.is_empty() { p.text(q.left_center() + vec2(12.0, 1.0), Align2::LEFT_CENTER, if now_used.is_empty() { "https://..." } else { &now_used }, light(20.0), if asked { NAVY } else { Color32::from_rgb(0x72, 0x66, 0x5E) }); }
+        if !asked {
+            let e = TextEdit::singleline(&mut self.server).frame(egui::Frame::NONE).font(light(20.0)).text_color(NAVY).char_limit(200).align(Align2::LEFT_CENTER);
+            if ui.put(q.shrink2(vec2(12.0, 2.0)), e).changed() { self.keep(); }
+            if !self.server.trim().is_empty() && server_address(&self.server).is_none() { p.text(pos2(q.max.x - 12.0, q.center().y), Align2::RIGHT_CENTER, "not an address yet", light(16.0), RUST); }
+        }
+        let bottom = b.max.y - 60.0;
+        self.heads_up(ui, r(x, bottom - 58.0, 380.0, 44.0), CREAM, NAVY, true);
+        if button(ui, r(x, bottom, 150.0, 44.0), "Close", 20.0, CREAM, NAVY, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.ai_open = false; }
+        if inside {
+            let sure = t - self.leaving < 4 * SECOND && self.leaving != 0;
+            if button(ui, r(b.max.x - 28.0 - 330.0, bottom, 330.0, 44.0), if sure { "Sure? You will need a new code" } else { "Leave for good" }, 18.0, CREAM, if sure { RUST } else { NAVY }, !wants).clicked() {
+                if sure { self.s.wish().leave = true; self.leaving = 0; self.ai_open = false; } else { self.leaving = t; }
+            }
+        }
+    }
+}
+
+/// What the page before sending says, sentence by sentence.
+fn page(g: &Settings, host: &str) -> Vec<String> {
+    vec![
+        format!("Your VRChat camera's picture goes to {host}. The host can put it on the public radio screen. Anyone can watch and record it.{}", if g.photos { " The host can also take photos from it." } else { "" }),
+        format!("The host gets your nickname{} may be shown too.", if g.typed { " and the name you gave your instance. Both" } else { ", the world's name and the instance number. They" }),
+        if g.style == Style::Off { "You hold the camera. The program does not move it.".into() } else { "The program moves your VRChat camera to film the crowd, and the host can choose the shots.".into() },
+        format!("{}{}", if g.sound { "With sound: everybody near you is heard." } else { "No sound." }, if g.passengers { " It counts the people here from VRChat's log and sends only the number." } else { "" }),
+        "In a private instance (invite, invite+) it stops by itself.".into(),
+        "To end it: STOP SENDING stops at once. If you close the window, it asks first; without an answer it stops after 15 seconds.".into(),
+    ]
 }
 
 fn num(v: f64) -> String { format!("{v}") }
@@ -856,7 +1066,7 @@ impl App {
         let who = self.s.wish().ai;
         if who != Who::Nobody { self.ai_tab = who; }
         self.ai_agreed = false;
-        self.ai_open = true;
+        (self.ai_open, self.settings_tab) = (true, false);
     }
 
     /// Settings, notice and switch of the AI helper. Everything works without ever opening this.
@@ -866,25 +1076,14 @@ impl App {
         let p = ui.painter().clone();
         p.rect_filled(b, 8.0, CREAM);
         p.rect_filled(r(b.min.x, b.min.y + 58.0, b.width(), 8.0), 0.0, MINT);
-        p.text(b.min + vec2(28.0, 15.0), Align2::LEFT_TOP, "Advanced: AI director", bold(30.0), NAVY);
+        p.text(b.min + vec2(28.0, 15.0), Align2::LEFT_TOP, "More: AI cameraman", bold(30.0), NAVY);
         p.text(pos2(b.max.x - 28.0, b.min.y + 34.0), Align2::RIGHT_CENTER, "you do not need this", light(15.0), NAVY);
         let (x, w) = (b.min.x + 28.0, b.width() - 56.0);
-        let mut y = b.min.y + 78.0;
+        self.tabs(ui, st, x, b.min.y + 76.0);
+        if self.settings_tab { return; }
+        let mut y = b.min.y + 124.0;
         y += wrap(ui, pos2(x, y), w, "The auto camera works without AI. If you like, an AI model looks at a small still picture now and then and picks the next shot. It can do nothing else.", light(15.0), NAVY) + 10.0;
-        // What is switched on. The tabs only show; just "No AI" acts at once, because it takes something away.
         let who = self.s.wish().ai;
-        let offered = st.host_ai || who == Who::Host;
-        if self.ai_tab == Who::Host && !offered { self.ai_tab = Who::Nobody; }
-        for (i, (l, v)) in [("No AI", Who::Nobody), ("My own AI", Who::Own), ("From the host", Who::Host)].into_iter().enumerate() {
-            if v == Who::Host && !offered { continue; }
-            let sel = self.ai_tab == v || (v == Who::Own && self.ai_tab == Who::App);
-            if button(ui, r(x + i as f32 * 226.0, y, 212.0, 36.0), l, 17.0, if sel { NAVY } else { CREAM }, if sel { MINT } else { NAVY }, true).clicked() && !sel {
-                self.ai_tab = v;
-                self.ai_agreed = false;
-                if v == Who::Nobody && who != Who::Nobody { self.ai_off(); }
-            }
-        }
-        y += 48.0;
         let bottom = b.max.y - 60.0;
         let close = |ui: &mut Ui| button(ui, r(x, bottom, 130.0, 44.0), "Close", 17.0, CREAM, NAVY, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
         if self.ai_tab == Who::Nobody {
@@ -1022,7 +1221,7 @@ impl App {
             fit(ui, q.left_center() + vec2(9.0, 0.0), Align2::LEFT_CENTER, q.width() - 16.0, short, 13.5, false, NAVY);
             let done = self.ai_copied.0 == i && self.ai_copied.1 != 0 && t - self.ai_copied.1 < 3 * SECOND;
             if button(ui, r(q.max.x + 8.0, y, 162.0, 26.0), if done { "Copied" } else { label }, 13.5, NAVY, MINT, true).clicked() {
-                ui.ctx().copy_text(full.get(i).cloned().unwrap_or(FILM.into()));
+                self.put(ui.ctx(), full.get(i).cloned().unwrap_or(FILM.into()));
                 self.ai_copied = (i, t);
             }
             y += 29.0;
@@ -1078,13 +1277,6 @@ impl App {
     }
 }
 
-fn sentence(s: &str) -> String {
-    let mut c = s.chars();
-    let s = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
-    if s.ends_with(['.', '!', '?']) { s } else { s + "." }
-}
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1092,18 +1284,64 @@ mod tests {
     #[test]
     fn chat_lines_fit_vrchat() { for l in [CHAT_LINE, CHAT_SOUND] { assert!(l.chars().count() <= 144, "{}", l.chars().count()); } }
     #[test]
-    fn tally_never_promises_too_much() {
+    fn the_sign_never_promises_too_much() {
         let s = 100 * SECOND;
-        let mut st = State { tally: Tally::Live, beat_at: s, sending: Sending::On, place: Place::Here(Kind::Public), ..Default::default() };
-        assert_eq!(tally(&st, true, s).0, Tally::Live);
-        assert_eq!(tally(&st, false, s).0, Tally::Off);
-        assert_eq!(tally(&st, true, s + 15 * SECOND).0, Tally::Live, "maybe still on air: say so");
-        assert_eq!(tally(&st, true, s + 40 * SECOND).0, Tally::Off);
-        for p in [Place::Unsure, Place::Blind, Place::Here(Kind::Invite)] { assert_eq!(tally(&State { place: p, ..st.clone() }, true, s).0, Tally::Off); }
-        st.tally = Tally::Ready;
-        assert_eq!(tally(&st, true, s + 10 * SECOND).0, Tally::Off);
-        st.sending = Sending::Retry { at: 0, why: String::new() };
-        assert_eq!(tally(&st, true, s).0, Tally::Off);
+        let mut st = State { tally: Tally::Live, beat_at: s, pic_at: s, sending: Sending::On, place: Place::Here(Kind::Public), source: Source::Spout("x".into()), ..Default::default() };
+        let at = |st: &State, wants, t| sign(st, wants, t);
+        assert_eq!(at(&st, true, s).0, Lamp::Live);
+        assert_eq!(at(&st, false, s).0, Lamp::Off);
+        assert_eq!(at(&st, true, s + 15 * SECOND).0, Lamp::Live, "maybe still on air: say so");
+        assert_eq!(at(&st, true, s + 40 * SECOND).0, Lamp::Off);
+        for p in [Place::Unsure, Place::Blind, Place::Here(Kind::Invite)] { assert_eq!(at(&State { place: p, ..st.clone() }, true, s).0, Lamp::Off); }
+        // Without a picture of our own the server's word counts for nothing.
+        for tally in [Tally::Live, Tally::Next, Tally::Ready, Tally::Off] { let st = State { tally, dark_at: s, source: Source::None, ..st.clone() }; let (l, w) = at(&st, true, s); assert!(l == Lamp::Dark && w.contains("camera closed"), "{w}"); }
+        assert!(at(&State { dark_at: s, off_air: Some((s, true)), tally: Tally::Ready, ..st.clone() }, true, s).1.starts_with("Taken off"));
+        let ready = State { tally: Tally::Ready, ..st.clone() };
+        assert_eq!(at(&ready, true, s).0, Lamp::Ready);
+        for (why, words) in [(true, "Taken off the screen: no picture for 20 seconds. The host can put you back."), (false, "You are off the screen again.")] {
+            let st = State { off_air: Some((s, why)), beat_at: s + 29 * SECOND, ..ready.clone() };
+            assert_eq!(at(&st, true, s + 29 * SECOND), (Lamp::Ready, words.into()));
+            assert!(at(&st, true, s + 31 * SECOND).1.starts_with("The host sees"));
+        }
+        assert_eq!(at(&ready, true, s + 10 * SECOND).0, Lamp::Off);
+        st.live_at = s;
+        assert!(at(&State { beat_at: s + 42 * SECOND, ..st.clone() }, true, s + 42 * SECOND).1.ends_with("0:42"));
+        let new = State { in_at: s, join: Join::Accepted, ..Default::default() };
+        assert_eq!((at(&new, false, s).0, at(&new, false, s + 16 * SECOND).0), (Lamp::In, Lamp::Off));
+        assert_eq!(at(&State { join: Join::Refused("Not this year.".into()), ..Default::default() }, false, s), (Lamp::Off, "Not this year.".into()));
+    }
+    #[test]
+    fn the_page_is_true_with_every_setting() {
+        for n in 0..32 {
+            let on = |b: i32| n >> b & 1 == 1;
+            let g = Settings { sound: on(0), photos: on(1), passengers: on(2), typed: on(3), style: if on(4) { Style::Gentle } else { Style::Off }, ..Default::default() };
+            let all = page(&g, "radio.example.org").join(" ");
+            assert_eq!((all.contains("No sound"), all.contains("everybody near you is heard")), (!g.sound, g.sound));
+            assert_eq!((all.contains("photos"), all.contains("counts the people")), (g.photos, g.passengers));
+            assert_eq!((all.contains("world's name and the instance number"), all.contains("name you gave")), (!g.typed, g.typed));
+            assert_eq!((all.contains("moves your VRChat camera"), all.contains("You hold")), (on(4), !on(4)));
+            assert!(page(&g, "x").iter().any(|l| l.starts_with("To end it: STOP SENDING stops at once.") && l.contains(&format!("after {} seconds", PATIENCE / SECOND))) && all.matches("at once").count() == 1, "how to end it, once, and as it really is");
+            assert!(all.contains("nickname") && all.contains("radio.example.org") && all.contains("private instance") && !all.contains("No names"));
+        }
+    }
+    #[test]
+    fn the_line_about_the_camera() {
+        let say = |st: &State, films, wants, style| flight(st, films, wants, style, 0);
+        let mut st = State { moves: vec!["all the faces"], way: Way::Dolly, sure: true, cam_active: true, ..Default::default() };
+        assert_eq!(say(&st, true, true, Style::Gentle), "Flying: all the faces");
+        st.way = Way::Pose;
+        assert_eq!(say(&st, true, true, Style::Gentle), "Filming without VRC+: all the faces");
+        st.ordered = "rising behind".into();
+        assert_eq!(say(&st, true, true, Style::Gentle), "The host chose: rising behind");
+        assert!(say(&st, true, true, Style::Off).ends_with("Your picture is still sent."));
+        assert_eq!(say(&st, true, false, Style::Off), "Starts when you send.");
+        st.ordered.clear();
+        st.way = Way::Zoom;
+        assert_eq!(say(&st, true, true, Style::Gentle), "Slow zoom. Flying needs VRC+.");
+        (st.cam_active, st.way) = (false, Way::Stuck);
+        assert_eq!(say(&st, false, true, Style::Off), "Your camera stays where you put it.");
+        st.way = Way::Unknown;
+        assert_eq!(say(&st, false, true, Style::Off), "You hold the camera.");
     }
     #[test]
     fn lines_for_the_ai_apps() {

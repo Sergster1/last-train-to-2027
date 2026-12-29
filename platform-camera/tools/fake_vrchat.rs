@@ -28,7 +28,7 @@ fn rooms(list: &str, file: &str, t0: i64) {
     }
 }
 
-struct Opt { mixed: bool, sender: String, osc_in: u16, osc_out: u16, keyed: bool, w: u32, h: u32, fmt: u32, vanish: f64, back: f64, resize_at: f64, grab_at: f64, exit_at: f64, image: Option<String>, log: Option<String>, amp: f32, mute: bool, query: bool, no_osc: bool, sound: Option<String>, still: bool, flood: bool, closed: bool, deaf: u32, wall: Vec<f64>, /** From here on the player walks 4 m and turns by 50 degrees within 3 s. */ walk: f64, /** The player is suddenly 60 m away. */ far: f64 }
+struct Opt { mixed: bool, sender: String, osc_in: u16, osc_out: u16, keyed: bool, w: u32, h: u32, fmt: u32, vanish: f64, back: f64, resize_at: f64, grab_at: f64, exit_at: f64, image: Option<String>, log: Option<String>, amp: f32, mute: bool, /** A person without VRC+: every /dolly/ message is ignored, /usercamera/Pose is obeyed. And: not even that. */ no_plus: bool, no_pose: bool, /** From here to there the player walks and says so, as an avatar does: 22-28. */ walks: Vec<Vec<f64>>, /** The zoom does not obey either. */ no_zoom: bool, /** The status page knows no place, as the real one does before the camera has moved. */ zeros: bool, /** A closed camera opens by /usercamera/Mode. The real one is said not to. */ opens: bool, /** The player takes the camera out so many seconds after the program first asked for it: a photo camera, without Spout. */ takes: f64, /** The player closes it: its picture is still shared, and nothing it is told counts. */ close: f64, /** The player takes the camera in the hand. */ hand: f64, query: bool, no_osc: bool, sound: Option<String>, still: bool, flood: bool, closed: bool, deaf: u32, wall: Vec<f64>, /** From here on the player walks 4 m and turns by 50 degrees within 3 s. */ walk: f64, /** The player is suddenly 60 m away. */ far: f64 }
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
@@ -38,14 +38,14 @@ fn main() {
     let o = Arc::new(Opt { mixed: has("--mixed"),
         sender: get("--sender").unwrap_or("FAKE-PlatformCamera-Test".into()), osc_in: num("--osc-in", 19000.0) as u16, osc_out: num("--osc-out", 19001.0) as u16, keyed: has("--keyed"),
         w: num("--w", 1920.0) as u32, h: num("--h", 1080.0) as u32, fmt: num("--fmt", 87.0) as u32, vanish: num("--vanish-at", 1e9), back: num("--back-at", 1e9), resize_at: num("--resize-at", 1e9),
-        grab_at: num("--grab-at", 1e9), exit_at: num("--exit-at", 1e9), image: get("--image"), log: get("--log"), amp: num("--amp", 0.002) as f32, mute: has("--mute"), query: has("--query"), no_osc: has("--no-osc"), sound: get("--sound"), still: has("--still"),
+        grab_at: num("--grab-at", 1e9), exit_at: num("--exit-at", 1e9), image: get("--image"), log: get("--log"), amp: num("--amp", 0.002) as f32, mute: has("--mute"), no_plus: has("--no-plus"), no_pose: has("--no-pose"), no_zoom: has("--no-zoom"), walks: get("--walks").map(|v| v.split(',').map(|w| w.split('-').filter_map(|x| x.parse().ok()).collect()).collect()).unwrap_or_default(), zeros: has("--zeros"), opens: has("--opens"), takes: num("--take-out-after", 1e9), close: num("--close-at", 1e9), hand: num("--hand-at", 1e9), query: has("--query"), no_osc: has("--no-osc"), sound: get("--sound"), still: has("--still"),
         flood: has("--flood"), closed: has("--camera-closed"), deaf: num("--deaf", 0.0) as u32, walk: num("--walk-at", 1e9), far: num("--far-at", 1e9),
         wall: get("--wall").map(|v| v.split('-').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default(),
     });
     assert!(![9000, 9001].contains(&o.osc_in) && ![9000, 9001].contains(&o.osc_out) && o.sender.starts_with("FAKE"));
     let t0 = now();
     if let (Some(l), Some(f)) = (get("--rooms"), get("--room-log")) { std::thread::spawn(move || rooms(&l, &f, t0)); }
-    // With --camera-closed the sender appears only after /usercamera/Mode 2, as in the real game.
+    // With --camera-closed the sender appears only when the camera is out, in Mode 2 and with Streaming on.
     let open = Arc::new(AtomicBool::new(!o.closed));
     if !o.no_osc { let (q, m) = (o.clone(), open.clone()); std::thread::spawn(move || osc(&q, t0, &m)); }
     { let q = o.clone(); std::thread::spawn(move || if let Err(e) = tone(&q) { eprintln!("tone: {e}"); }); }
@@ -112,15 +112,16 @@ unsafe fn spout(o: &Opt, t0: i64, (w, h): (u32, u32), go: &dyn Fn() -> bool) -> 
             next += SECOND / 60;
             sleep_until(next);
             let t = now();
-            let lit = t % (2 * SECOND) < SECOND / 10;
+            let lit = !o.still && t % (2 * SECOND) < SECOND / 10;
             let locked = match &km { Some(k) => k.AcquireSync(0, 100).is_ok(), None => WaitForSingleObject(mx, 100) == WAIT_OBJECT_0 };
             if locked {
                 let walled = o.wall.len() == 2 && (t - t0) as f64 / SECOND as f64 > o.wall[0] && ((t - t0) as f64 / SECOND as f64) < o.wall[1];
-                let pan = if o.still { 0 } else { ((n as i32 % 320 - 160).abs() / 2) as u32 };
+                let pan = if o.still { (t / (2 * SECOND) % 2 * 4) as u32 } else { ((n as i32 % 320 - 160).abs() / 2) as u32 };
                 let private = PRIVATE.load(Ordering::SeqCst);
                 if private || !walled && !lit { g.ctx.CopySubresourceRegion(&shared, 0, 0, 0, 0, if private { &red } else { &normal }, 0, Some(&D3D11_BOX { left: pan, top: 0, front: 0, right: w, bottom: h, back: 1 })); }
                 else { g.ctx.CopyResource(&shared, if walled { &plain } else { &flash }); }
                 let x = if o.still { 0 } else { n * 6 % (w - 60) };
+                if o.still { g.ctx.Flush(); match &km { Some(k) => { let _ = k.ReleaseSync(0); } None => { let _ = ReleaseMutex(mx); } } n += 1; continue; }
                 let c = vec![if lit { 0u8 } else { 200 }; 60 * 24 * 4];
                 g.ctx.UpdateSubresource(&shared, 0, Some(&D3D11_BOX { left: x, top: h - 30, front: 0, right: x + 60, bottom: h - 6, back: 1 }), c.as_ptr() as *const _, 240, 0);
                 g.ctx.Flush();
@@ -228,11 +229,20 @@ fn osc(o: &Opt, t0: i64, open: &AtomicBool) {
     let mut log = o.log.as_ref().map(|p| std::fs::File::create(p).unwrap());
     let to = ("127.0.0.1", o.osc_out);
     let pose = Arc::new(std::sync::Mutex::new([7.0f32, 1.6, 6.0, 5.0, 200.0, 356.4]));
-    if o.query { let p = pose.clone(); std::thread::spawn(move || query(p)); }
+    let mode = Arc::new(std::sync::atomic::AtomicI32::new(if o.closed { 0 } else { 2 }));
+    let zoom = Arc::new(std::sync::Mutex::new(45.0f32));
+    let page = Arc::new(std::sync::atomic::AtomicI32::new(if o.closed { 0 } else { 2 }));
+    let fly = Arc::new(AtomicBool::new(false));
+    let (mut stepped, mut walking) = (0.0f64, false);
+    // Whether the place of the camera was ever told. And when it was last written.
+    let (mut told, mut posed) = (!(o.zeros && !o.closed), -9.0f64);
+    if o.query { let (p, m, z, f) = (pose.clone(), page.clone(), zoom.clone(), fly.clone()); let zeros = o.zeros; std::thread::spawn(move || query(p, m, z, f, zeros)); }
+    let (mut asked, mut was_closed) = (f64::MAX, false);
+    let is = |m: &std::sync::atomic::AtomicI32| m.load(Ordering::Relaxed);
     if o.flood { let port = o.osc_out; std::thread::spawn(move || flood(port)); }
     let secs = || (now() - t0) as f64 / SECOND as f64;
     let say = |a: &str, v: &[Val]| { let _ = s.send_to(&encode(a, v), to); };
-    let mut said = false;
+    let (mut said, mut moved) = (o.zeros && !o.closed, false); // open since long ago: it does not say it again
     let mut b = vec![0u8; 65536];
     let (mut path, mut loaded): (Vec<(P, f64)>, f64) = (Vec::new(), 0.0);
     let mut json: Vec<serde_json::Value> = Vec::new();
@@ -243,6 +253,15 @@ fn osc(o: &Opt, t0: i64, open: &AtomicBool) {
             let p = *pose.lock().unwrap();
             for i in 0..40 { let mut q = p; q[1] -= (39 - i) as f32 * 0.01; say("/usercamera/Pose", &q.map(Val::F)); }
             for (a, v) in [("/usercamera/Zoom", Val::F(45.0)), ("/usercamera/SmoothMovement", Val::B(true)), ("/usercamera/Exposure", Val::F(0.5)), ("/avatar/eyeheight", Val::F(1.4))] { say(a, &[v]); }
+        }
+        let on = o.walks.iter().any(|w| secs() > w[0] && secs() < w[1]);
+        if on && secs() - stepped > 0.03 || !on && walking { (stepped, walking) = (secs(), on); say("/avatar/parameters/VelocityZ", &[Val::F(if on { 1.5 + (stepped * 7.0).sin() as f32 * 0.3 } else { 0.0 })]); }
+        // The hands of the player.
+        if is(&mode) == 0 && !was_closed && secs() > asked + o.takes { mode.store(1, Ordering::Relaxed); page.store(1, Ordering::Relaxed); say("/usercamera/Mode", &[Val::I(1)]); if let Some(l) = &mut log { let _ = writeln!(l, "{:.3} (the player takes the camera out)", secs()); } }
+        if !was_closed && secs() > o.close { was_closed = true; playing = None; mode.store(0, Ordering::Relaxed); page.store(0, Ordering::Relaxed); say("/usercamera/Mode", &[Val::I(0)]); if let Some(l) = &mut log { let _ = writeln!(l, "{:.3} (the player closes the camera)", secs()); } }
+        if !moved && secs() > o.hand {
+            (moved, told) = (true, true);
+            for i in 0..30 { let q = { let mut p = pose.lock().unwrap(); p[0] += 0.02; *p }; if i > 0 { say("/usercamera/Pose", &q.map(Val::F)); } }
         }
         if playing.is_some() && (secs() > o.grab_at && secs() < o.grab_at + 0.1) { playing = None; say("/dolly/Play", &[Val::B(false)]); }
         if let Some(from) = playing {
@@ -265,7 +284,33 @@ fn osc(o: &Opt, t0: i64, open: &AtomicBool) {
         }
         let Ok((n, _)) = s.recv_from(&mut b) else { continue };
         for (a, v) in decode(&b[..n]) {
-            if let Some(l) = &mut log { let _ = writeln!(l, "{:.3} {a} {}", secs(), format!("{v:?}").chars().take(60).collect::<String>()); }
+            if let Some(l) = &mut log { let _ = writeln!(l, "{:.3} {a} {}", secs(), format!("{v:?}").chars().take(90).collect::<String>()); }
+            // Closed: only --opens lets a program open it. Everything else is ignored, though the status page then says "Stream".
+            if is(&mode) == 0 {
+                if a == "/usercamera/Mode" && v.first() == Some(&Val::I(2)) { page.store(2, Ordering::Relaxed); asked = asked.min(secs()); if o.opens { mode.store(1, Ordering::Relaxed); } }
+                if is(&mode) == 0 { continue; }
+            }
+            if a == "/usercamera/Mode" { if let Some(Val::I(m)) = v.first() { mode.store(*m, Ordering::Relaxed); page.store(*m, Ordering::Relaxed); } }
+            // Without VRC+, as far as anybody knows: paths do nothing and nothing is said about them.
+            if o.no_plus && a.starts_with("/dolly/") { continue; }
+            if a == "/usercamera/Zoom" { if o.no_zoom { continue; } if let Some(z) = v.first().and_then(Val::f) { *zoom.lock().unwrap() = z; } }
+            if a == "/usercamera/Pose" && (o.no_plus || o.no_pose) {
+                let mut q: Vec<f32> = v.iter().filter_map(Val::f).collect();
+                assert_eq!(q.len(), 6, "a pose has six numbers");
+                // An ordinary camera stays within about 15 m of the player.
+                let me = player(o, secs());
+                let away = [q[0] - me[0], q[1], q[2] - me[1]];
+                let d = away.iter().map(|x| x * x).sum::<f32>().sqrt();
+                if d > 15.0 { if let Some(l) = &mut log { let _ = writeln!(l, "ERROR {d:.1} m away, held back at 15"); } for (i, m) in [me[0], 0.0, me[1]].into_iter().enumerate() { q[i] = m + away[i] * 15.0 / d; } }
+                // Measured in the real game: this is flying, and the sticks steer the camera from now on.
+                if !o.no_pose && !std::mem::replace(&mut told, true) { let p = *pose.lock().unwrap(); say("/usercamera/Pose", &p.map(Val::F)); } // now it says where it was
+                posed = secs();
+                if !o.no_pose && !fly.swap(true, Ordering::Relaxed) { say("/usercamera/Flying", &[Val::B(true)]); if let Some(l) = &mut log { let _ = writeln!(l, "{:.3} (the player cannot walk any more)", secs()); } }
+                if !o.no_pose && open.load(Ordering::Relaxed) { pose.lock().unwrap().copy_from_slice(&q); let _ = s.send_to(&b[..n], to); }
+                continue;
+            }
+            // Too soon after a place it does nothing (measured).
+            if a == "/usercamera/Flying" && v.first() == Some(&Val::B(false)) && secs() - posed > 0.06 && fly.swap(false, Ordering::Relaxed) { if let Some(l) = &mut log { let _ = writeln!(l, "{:.3} (the player can walk again)", secs()); } }
             match (a.as_str(), v.first()) {
                 ("/dolly/Import", Some(Val::S(j))) => {
                     if playing.is_some() { if let Some(l) = &mut log { let _ = writeln!(l, "ERROR import while playing"); } continue; }
@@ -282,8 +327,8 @@ fn osc(o: &Opt, t0: i64, open: &AtomicBool) {
                     say("/usercamera/FlySpeed", &[Val::F(15.0)]);
                 }
                 ("/dolly/Play", _) => { if playing.take().is_some() { say("/dolly/Play", &[Val::B(false)]); } else { swallow = true; if let Some(l) = &mut log { let _ = writeln!(l, "ERROR stop while idle"); } } }
-                ("/usercamera/Pose" | "/usercamera/Capture" | "/dolly/Export" | "/usercamera/LookAtMe", _) => if let Some(l) = &mut log { let _ = writeln!(l, "ERROR forbidden {a}"); },
-                ("/usercamera/Mode", Some(Val::I(2))) => { open.store(true, Ordering::Relaxed); let _ = s.send_to(&b[..n], to); }
+                ("/usercamera/Pose" | "/usercamera/Capture" | "/dolly/Export" | "/usercamera/Close", _) => if let Some(l) = &mut log { let _ = writeln!(l, "ERROR forbidden {a}"); },
+                ("/usercamera/Streaming", Some(Val::B(true))) if is(&mode) == 2 => { open.store(true, Ordering::Relaxed); let _ = s.send_to(&b[..n], to); }
                 _ => { let _ = s.send_to(&b[..n], to); }
             }
         }
@@ -299,14 +344,14 @@ fn flood(port: u16) {
 }
 
 /// OSCQuery page with the pose, on any free port.
-fn query(pose: Arc<std::sync::Mutex<[f32; 6]>>) {
+fn query(pose: Arc<std::sync::Mutex<[f32; 6]>>, mode: Arc<std::sync::atomic::AtomicI32>, zoom: Arc<std::sync::Mutex<f32>>, fly: Arc<AtomicBool>, zeros: bool) {
     use std::io::Read;
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     for mut c in l.incoming().flatten() {
         let mut b = [0u8; 2048];
         let n = c.read(&mut b).unwrap_or(0);
         let q = String::from_utf8_lossy(&b[..n]).into_owned();
-        let body = if q.contains("/usercamera/Pose") { format!("{{\"FULL_PATH\":\"/usercamera/Pose\",\"TYPE\":\"ffffff\",\"VALUE\":{:?}}}", pose.lock().unwrap()) } else if q.contains("eyeheight") { "{\"VALUE\":[1.4]}".into() } else if q.contains("Exposure") { "{\"VALUE\":[0.5]}".into() } else { "{\"VALUE\":[45.0]}".into() };
+        let body = if q.contains("/usercamera/Pose") { format!("{{\"FULL_PATH\":\"/usercamera/Pose\",\"TYPE\":\"ffffff\",\"VALUE\":[{:?}]}}", if zeros { [0.0; 6] } else { *pose.lock().unwrap() }) } else if q.contains("/usercamera/Mode") { format!("{{\"VALUE\":[{}]}}", mode.load(Ordering::Relaxed)) } else if q.contains("/usercamera/Flying") { format!("{{\"VALUE\":[{}]}}", fly.load(Ordering::Relaxed)) } else if q.contains("LookAtMe") { "{\"VALUE\":[true]}".into() } else if q.contains("eyeheight") { "{\"VALUE\":[1.4]}".into() } else if q.contains("Exposure") { "{\"VALUE\":[0.5]}".into() } else if zeros { "{\"VALUE\":[NaN]}".into() } else { format!("{{\"VALUE\":[{:?}]}}", zoom.lock().unwrap()) };
         let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     }
 }

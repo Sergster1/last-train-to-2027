@@ -37,7 +37,7 @@ fn watch(s: Arc<Shared>) {
                 logln!("VRChat {}", if new == 0 { "is closed" } else { "is running" });
                 s.vr.store(new, Ordering::Relaxed);
                 // A new start may be a different, private place. The person decides again.
-                if old != 0 { s.halt("VRChat closed, so I stopped sending. When you are back in your instance, press the button again."); }
+                if old != 0 { s.halt("VRChat closed, so nothing is sent any more."); }
             }
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -67,6 +67,7 @@ fn send(s: Arc<Shared>) {
             }
         }
         if !s.sends() {
+            s.opened();
             s.st().sending = Sending::Off;
             wait = 1;
             std::thread::sleep(Duration::from_millis(50));
@@ -91,7 +92,7 @@ fn send(s: Arc<Shared>) {
 /// One connection, until the person stops (Ok) or something breaks (Err).
 fn once(s: &Shared, ffmpeg: &std::path::Path, enc: &str, slate: &Arc<Frame>) -> Result<(), String> {
     let Some(h) = s.st().hello.clone() else { return Err("the server has not answered yet".into()) };
-    let Some(t) = s.settings().me.ticket() else { return Err("the director has not accepted you yet".into()) };
+    let Some(t) = s.settings().me.ticket() else { return Err("the host has not accepted you yet".into()) };
     logln!("sending starts with {enc}");
     let mut e = Encoder::start(ffmpeg, enc, &Target { rtsp: &h.rtsp, user: &h.user, key: &t.key, kbps: h.kbps, direct: s.args.direct_rtsp })?;
     let offset = s.settings().sound_offset_ms as i64 * RATE / 1000;
@@ -134,7 +135,7 @@ fn once(s: &Shared, ffmpeg: &std::path::Path, enc: &str, slate: &Arc<Frame>) -> 
             if e.up() { up_at = Some(n); s.st().sending = Sending::On; logln!("the server takes our picture after {:.1} s; {} left out", (now() - base) as f32 / SECOND as f32, e.left_out()); }
             else if n > 25 * crate::FPS { return Err("the server did not take the picture in time".into()); }
         }
-        if n % (300 * crate::FPS) == 0 { logln!("sent {n} frames, {late} late"); }
+        if n % (300 * crate::FPS) == 0 { logln!("sent {n} frames, {late} late, {} kbit/s", s.st().kbps); }
     }
     logln!("stopped after {n} frames, {late} late");
     Ok(())

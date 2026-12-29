@@ -59,7 +59,7 @@ const HOW: &str = "Not understood. shot: back, faces, sweep, side or rise; direc
 fn why(s: &Shared) -> &'static str {
     let w = s.wish().clone();
     if w.ai == Who::Host && w.backup == Who::App { if s.st().ai.turn == Who::App { "Nothing is filmed at the moment" } else { "The host's AI is filming, you are next" } }
-    else if w.ai != Who::App { "The person has not switched you on in Platform Camera (Advanced, My own AI, My AI app)" }
+    else if w.ai != Who::App { "The person has not switched you on in Platform Camera (More, My own AI, My AI app)" }
     else if !s.sends() { "Platform Camera is not sending at the moment" }
     else if w.style == Style::Off { "The auto camera is off" }
     else { "Nothing is filmed at the moment" }

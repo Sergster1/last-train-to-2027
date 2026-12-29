@@ -1,6 +1,6 @@
 # Builds ..\dist\PlatformCamera.zip. Works with Windows PowerShell 5.1 and PowerShell 7. See README.md.
 #   powershell -ExecutionPolicy Bypass -File build.ps1 -Ffmpeg FOLDER [-Server https://...] [-Out FOLDER] [-SkipTests]
-# FOLDER holds bin\ffmpeg.exe, LICENSE and README.txt of an FFmpeg build. -Server presets the address in server.txt.
+# FOLDER holds bin\ffmpeg.exe, LICENSE and README.txt of an FFmpeg build. -Server presets the address, in server.txt and in the program itself.
 param([string]$Ffmpeg = 'C:\ffmpeg', [string]$Server = '', [string]$Out = '', [switch]$SkipTests)
 $ErrorActionPreference = 'Stop'
 foreach ($f in 'bin\ffmpeg.exe', 'LICENSE', 'README.txt') { if (-not (Test-Path "$Ffmpeg\$f")) { throw "$Ffmpeg\$f is missing. Give the folder of an FFmpeg build with -Ffmpeg." } }
@@ -12,11 +12,12 @@ if (-not $SkipTests) { cargo test; if ($LASTEXITCODE) { throw 'tests failed' } }
 # No Visual C++ runtime needed on the other PC. Own target folder: here the paths of this PC are taken out of the program before others get it.
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME\.cargo" }
 $rustup = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { "$HOME\.rustup" }
-$env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$rustup=rust", "--remap-path-prefix=$PSScriptRoot=camera", "-Ctarget-feature=+crt-static") -join [char]0x1f
-$env:CARGO_TARGET_DIR = "$PSScriptRoot\target\package"
+$env:CARGO_TARGET_DIR = Join-Path $(if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "$PSScriptRoot\target" }) 'package'
+$env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:CARGO_TARGET_DIR=target", "--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$rustup=rust", "--remap-path-prefix=$PSScriptRoot=camera", "-Ctarget-feature=+crt-static") -join [char]0x1f
+$env:PLATFORM_CAMERA_SERVER = $Server # for a program that was moved away from its server.txt
 cargo build --release --bin PlatformCamera; if ($LASTEXITCODE) { throw 'build failed' }
 
-$stage = "$PSScriptRoot\target\package\stage"
+$stage = "$env:CARGO_TARGET_DIR\stage"
 if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 $null = New-Item -ItemType Directory $stage
 Copy-Item "$env:CARGO_TARGET_DIR\release\PlatformCamera.exe", "$Ffmpeg\bin\ffmpeg.exe", package\README.txt, package\LICENSES.txt $stage
@@ -50,7 +51,7 @@ $known = (Select-String -Path package\LICENSES.txt -Pattern 'Build: (\S+)').Matc
 $version = (& "$stage\ffmpeg.exe" -hide_banner -version | Select-Object -First 1)
 if ($version -notlike "*$known*") { Write-Warning "This is not the FFmpeg build named in package\LICENSES.txt ($known). Correct that file before you give the zip to anybody: $version" }
 $exe = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$stage\PlatformCamera.exe"))
-foreach ($s in $PSScriptRoot, $HOME, $env:USERNAME) { if ($exe.Contains($s) -or $exe.Contains($s.Replace('\', '/'))) { throw "The program contains '$s' of this PC." } }
+foreach ($s in $PSScriptRoot, $env:CARGO_TARGET_DIR, $HOME, $env:USERNAME) { if ($exe.Contains($s) -or $exe.Contains($s.Replace('\', '/'))) { throw "The program contains '$s' of this PC." } }
 
 Compress-Archive -Path "$stage\*" -DestinationPath $zip -CompressionLevel Optimal -Force
 $sums = foreach ($f in @(Get-Item $zip) + @(Get-ChildItem $stage -Filter *.exe)) { '{0}  {1}' -f (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower(), $f.Name }

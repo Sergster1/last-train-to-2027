@@ -26,7 +26,7 @@ It draws 1280x720 at 30 frames per second on the processor of a small server; no
 You need Windows 10 or 11, VRChat on PC, the program (download it under [Releases](https://github.com/Sergster1/last-train-to-2027/releases), or build it from
 `platform-camera/`) and the address of a screen that takes cameras.
 
-**The program is a test version (1.0.0-beta.3).** It has passed its own tests, and one person has used it in real VRChat so far. Please try it before New Year's Eve,
+**The program is a test version (1.0.0-beta.4).** It has passed its own tests, and a few people have used it in real VRChat so far. Please try it before New Year's Eve,
 not on it. If you have the first test version, please download the new one: the first does not stop in private instances, and a screen with the new camera server refuses it.
 
 1. Start the program, type a name, press "Ask to join". It shows a code such as `NEON-OWL-42`.
@@ -71,6 +71,6 @@ Read the code before you run it. Found a problem? See [SECURITY.md](SECURITY.md)
 Ideas, fixes, other landmarks, translations: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
-The code, pictures and sounds are under the [MIT licence](LICENSE). The font is Noto Sans JP by Adobe under the [SIL Open Font License](fonts/OFL.txt).
+The code, pictures and sounds are under the [MIT licence](LICENSE), except the folder `platform-camera`, which has [its own](platform-camera/LICENSE). The font is Noto Sans JP by Adobe under the [SIL Open Font License](fonts/OFL.txt).
 FFmpeg and MediaMTX are separate programs with their own licences. Most of the code and the pictures were made with AI tools and checked with
 the tests in this repository. VRChat, r/a/dio and 4chan are names of their owners, who have nothing to do with this project.

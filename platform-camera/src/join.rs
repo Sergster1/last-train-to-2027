@@ -1,4 +1,4 @@
-//! Joining without a secret to paste: the program makes its own random key, asks the server, and shows a code for the thread.
+//! Joining without a secret to paste: the program makes its own random key, asks the server, and shows a code for the host.
 //! The owner accepts the code; from then on the key works like any ticket. See "Joining without a secret" in CAMERAS.md.
 use crate::config::{Ticket, name};
 use serde::{Deserialize, Serialize};
@@ -64,7 +64,7 @@ pub enum Answer { Waiting(Option<String>), Accepted(u8), Refused(String), Gone(S
 
 /// A sentence of the server, ready to stand before another one. Empty if it said nothing.
 pub fn sentence(s: &str) -> String {
-    let m = name(s, 160);
+    let m = name(s, 160).replace("director", "host"); // one word for one person
     if m.is_empty() || m.ends_with(['.', '!', '?']) { m } else { m + "." }
 }
 
@@ -75,10 +75,10 @@ pub fn read(code: u16, v: &Value) -> Answer {
     match (v["state"].as_str(), code) {
         (Some("waiting"), 200..=299) => Answer::Waiting(v["code"].as_str().filter(|c| code_ok(c)).map(str::to_string)),
         (Some("accepted"), 200..=299) => match v["n"].as_u64() { Some(n @ 1..=20) => Answer::Accepted(n as u8), _ => Answer::Retry("The server's answer made no sense.".into()) },
-        (Some("refused"), _) => Answer::Refused(said("The director said no to this request.")),
+        (Some("refused"), _) => Answer::Refused(said("The host said no to this request.")),
         (Some("gone"), _) => Answer::Gone(said("This request is gone.")),
-        (_, 409) => Answer::Refused(said("The director said no to this request.")),
-        (_, 403) => Answer::Retry("The director takes no requests at the moment.".into()),
+        (_, 409) => Answer::Refused(said("The host said no to this request.")),
+        (_, 403) => Answer::Retry("The host takes no requests at the moment.".into()),
         (_, 429) => Answer::Retry(or("error", "Too many requests just now.")),
         (_, 400) if v["error"].as_str().is_some_and(|e| e.contains("name")) => Answer::Retry("Your name needs at least one letter or number.".into()),
         (_, 400 | 426) => Answer::Retry(or("error", "The server did not understand the request.")),

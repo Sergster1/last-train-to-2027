@@ -1,4 +1,5 @@
 //! Talking to the server: hello, a beat every two seconds, small preview pictures, photos.
+use crate::cameraman::Order;
 use crate::clock::{SECOND, now};
 use crate::config::{Ticket, name};
 use crate::join::{self, Answer, Identity, Join};
@@ -84,6 +85,7 @@ pub fn parse_tally(s: &str) -> Tally {
     match s { "live" => Tally::Live, "next" => Tally::Next, "ready" => Tally::Ready, _ => Tally::Off }
 }
 
+pub const LET_IN: &str = "The host let you in.";
 const OLD_SERVER: &str = "This server is older than your program. Please ask the host to update it.";
 
 fn code_state(c: u16, v: &Value) -> Option<Server> {
@@ -102,7 +104,8 @@ fn guest(a: &Agent, s: &Shared, method: &str, key: &str, code: &str) -> Result<(
 }
 
 fn ask(a: &Agent, s: &Shared, key: &str) -> Result<(u16, Value), String> {
-    let v = { let g = s.settings(); join::request(key, &g.operator, &g.instance) }.ok_or("no random numbers from Windows")?;
+    let place = s.instance();
+    let v = { let g = s.settings(); join::request(key, &g.operator, &place) }.ok_or("no random numbers from Windows")?;
     let mut r = a.post(format!("{}/cam/join", s.server())).header("Content-Type", "application/json").send(v.to_string()).map_err(|e| logx::clean(&e.to_string()))?;
     let c = r.status().as_u16();
     let body = r.body_mut().with_config().limit(65536).read_to_string().unwrap_or_default();
@@ -136,6 +139,7 @@ fn outside(a: &Agent, s: &Shared) -> i64 {
 fn take(s: &Shared, r: Answer, first: bool) -> i64 {
     match r {
         Answer::Waiting(code) => {
+            s.st().join_fails = 0;
             if let (true, Some(c)) = (first, code) { logln!("asked to join, code {c}"); s.settings().me.code = c; s.wish().join = false; s.save(); }
             if s.settings().me.code.is_empty() { s.st().join = Join::Trouble("The server sent no code.".into()); return 20; }
             s.st().join = Join::Waiting;
@@ -143,6 +147,8 @@ fn take(s: &Shared, r: Answer, first: bool) -> i64 {
         }
         Answer::Accepted(n) => {
             logln!("accepted as camera {n}");
+            { let mut st = s.st(); st.in_at = now(); st.notice.clear(); }
+            s.say(LET_IN);
             s.settings().me.n = n;
             s.wish().join = false;
             s.save();
@@ -151,7 +157,7 @@ fn take(s: &Shared, r: Answer, first: bool) -> i64 {
         }
         Answer::Refused(m) => { logln!("refused"); s.settings().me = Identity::default(); s.wish().join = false; s.save(); s.st().join = Join::Refused(m); 5 }
         Answer::Gone(m) => { logln!("the request is gone"); s.settings().me = Identity::default(); s.wish().join = false; s.save(); s.st().join = Join::Gone(m); 0 }
-        Answer::Retry(m) => { let mut st = s.st(); st.join = if first || st.join != Join::Waiting { Join::Trouble(m) } else { Join::Waiting }; 20 }
+        Answer::Retry(m) => { let mut st = s.st(); st.join_fails += 1; st.join = if first || st.join != Join::Waiting { Join::Trouble(m) } else { Join::Waiting }; 20 }
     }
 }
 
@@ -174,7 +180,7 @@ fn stranger(a: &Agent, s: &Shared) -> i64 {
         Ok(Answer::Accepted(_)) => 5, // it learns new keys a few seconds later
         Ok(Answer::Refused(m)) => { s.halt(&m); take(s, Answer::Refused(m), false) }
         Ok(Answer::Gone(m)) => { s.halt(&m); take(s, Answer::Gone(m), false) }
-        Ok(Answer::Waiting(_)) => { s.halt("The director has to accept you again."); s.settings().me.n = 0; s.save(); 5 }
+        Ok(Answer::Waiting(_)) => { s.halt("The host has to accept you again."); s.settings().me.n = 0; s.save(); 5 }
         _ => 10,
     }
 }
@@ -184,6 +190,7 @@ pub fn run(s: Arc<Shared>) {
     let mut known: Option<(String, String, String)> = None; // what the server was told
     let mut seen = (None, 0i64); // what is typed, and since when
     let mut photo: Option<i64> = None;
+    let mut order: Option<String> = None; // the host's last message, so that an order counts once
     let mut fails = 0u32;
     let mut next = 0i64;
     let mut wait = 0i64;
@@ -191,9 +198,10 @@ pub fn run(s: Arc<Shared>) {
     while !s.stopping() {
         std::thread::sleep(Duration::from_millis(50));
         let (ticket, me) = {
+            let place = s.instance();
             let g = s.settings();
             let t = g.me.ticket();
-            (t.clone(), t.map(|t| (t.full(), name(&g.instance, 40), name(&g.operator, 24))))
+            (t.clone(), t.map(|t| (t.full(), place, name(&g.operator, 24))))
         };
         if s.server().is_empty() { let mut st = s.st(); st.server = Server::Nowhere; st.hello = None; st.radio = None; known = None; continue; }
         if seen.0 != me { seen = (me.clone(), now()); next = 0; }
@@ -239,7 +247,7 @@ pub fn run(s: Arc<Shared>) {
             };
             let wait = if state == Server::BadTicket { stranger(&a, &s) } else { wait };
             if let Server::Old(e) = &state { logln!("server: {e}"); }
-            if state == Server::SwitchedOff { s.halt("The director switched your camera off."); }
+            if state == Server::SwitchedOff { s.halt("The host switched your camera off."); }
             s.st().server = state;
             next = now() + wait * SECOND;
             continue;
@@ -247,34 +255,40 @@ pub fn run(s: Arc<Shared>) {
 
         next = now() + 2 * SECOND;
         let (sound, count) = { let g = s.settings(); (g.sound, g.passengers) };
-        let body = {
+        let (body, good) = {
             let st = s.st();
             let good = st.sending == Sending::On && s.sends();
-            let blind = good && now() - st.pic_at > 3 * SECOND;
+            let blind = good && (st.shut || now() - st.pic_at > 3 * SECOND);
             let mut b = json!({
                 "state": if paused { "idle" } else if blind || matches!(st.sending, Sending::Retry { .. }) { "error" } else if good || st.sending == Sending::Starting { "sending" } else { "idle" },
                 "fps": if blind || !good { 0.0 } else { (st.sent_fps as f64 * 10.0).round() / 10.0 }, "kbps": st.kbps, "audio_db": if sound { (st.db as f64 * 10.0).round() / 10.0 } else { -90.0 }, "music_warning": sound && st.music,
             });
             passengers::tell(&st, count, &mut b);
-            // Why it is paused is not told. The kind of instance only while its picture is sent, so that the director can hide it.
+            // Why it is paused is not told. The kind of instance only while its picture is sent, so that the host can hide it.
             if paused { b["pause"] = json!(true); } else if s.sends() { b["place"] = json!(st.place.word()); }
-            b
+            (b, good && !blind)
         };
         match post(&a, &s, &t, "beat", &body) {
             Ok((c, v)) if (200..300).contains(&c) => {
                 fails = 0;
-                let mut ask = false;
+                let (mut ask, mut new) = (false, None);
                 {
                     let mut st = s.st();
                     st.server = Server::Ok;
                     st.beat_at = now();
                     match parse_radio(&v) { Some(r) => st.radio = Some(r), None => known = None } // None: an older server took over, hello tells
                     let tally = parse_tally(v["tally"].as_str().unwrap_or(""));
-                    if tally != st.tally { logln!("tally {tally:?}"); }
-                    st.tally = tally;
+                    st.hear(tally, good);
                     st.no_preview = v["preview"] == false;
                     st.host_ai = v["ai"] == true;
-                    st.message = name(v["message"].as_str().unwrap_or(""), 200);
+                    let said = name(v["message"].as_str().unwrap_or(""), 200);
+                    let to_camera = Order::read(&said);
+                    // The server's own sentence for somebody nobody has approved yet. It also says it to a camera that the host has put on by hand.
+                    let odd = tally == Tally::Live && said.starts_with("Not on the list yet");
+                    st.message = if to_camera.is_some() || odd { String::new() } else { said.clone() };
+                    // What already stood there when we came is old. Only a new message is an order.
+                    if let (Some(o), true) = (to_camera, order.as_ref().is_some_and(|x| *x != said)) { new = Some(o); }
+                    order = Some(said);
                     let m = &v["midnight"];
                     st.midnight = m["name"].as_str().and_then(|n| Some((name(n, 40), now() + (m["in"].as_f64()?.clamp(-1e6, 1e8) * SECOND as f64) as i64)));
                     if let Some(p) = v["take_photo"].as_i64() {
@@ -282,6 +296,7 @@ pub fn run(s: Arc<Shared>) {
                         photo = Some(p);
                     }
                 }
+                match new { Some(Some(o)) => s.order(o), Some(None) => logln!("an order of the host that I do not know"), None => {} }
                 if ask { s.take_photo(true); }
             }
             Ok((429, _)) => next = now() + 6 * SECOND,
@@ -290,7 +305,7 @@ pub fn run(s: Arc<Shared>) {
                 next = now() + 4 * SECOND;
                 logln!("beat answered {c}");
                 if let Some(x) = code_state(c, &v) {
-                    if x == Server::SwitchedOff { s.halt("The director switched your camera off."); }
+                    if x == Server::SwitchedOff { s.halt("The host switched your camera off."); }
                     if x == Server::BadTicket { next = now() + stranger(&a, &s) * SECOND; }
                     s.st().server = x;
                 }
@@ -302,14 +317,14 @@ pub fn run(s: Arc<Shared>) {
             }
         }
     }
-    // Tell the server we are leaving, so the director sees it at once.
+    // Tell the server we are leaving, so the host sees it at once.
     let t = s.settings().me.ticket();
     if let (Some(_), Some(t)) = (known, t) {
         let _ = post(&agent(2), &s, &t, "beat", &json!({"state": "idle", "fps": 0.0, "kbps": 0, "audio_db": -90.0, "music_warning": false}));
     }
 }
 
-/// Small pictures for the director while sending, and photos.
+/// Small pictures for the host while sending, and photos.
 pub fn uploads(s: Arc<Shared>) {
     let a = agent(20);
     let mut next = 0;
@@ -328,7 +343,7 @@ pub fn uploads(s: Arc<Shared>) {
             let r = put(&a, &s, &t, &format!("photo?caption={}", percent(&caption)), &j);
             logln!("photo {} kB: {r:?}", j.len() / 1000);
             s.st().photo_note = Some((match r {
-                Ok((200..=299, _)) => "Photo sent. The director looks at it before anyone else does.".into(),
+                Ok((200..=299, _)) => "Photo sent. The host looks at it before anyone else does.".into(),
                 Ok((429, m)) if m == "Too often." || m.is_empty() => "Too many photos in a short time. Try again in a minute.".into(),
                 Ok((_, m)) if !m.is_empty() => format!("The photo was not taken: {m}"),
                 _ => "The photo did not get through. Try again.".to_string(),

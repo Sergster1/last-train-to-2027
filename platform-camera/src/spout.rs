@@ -54,7 +54,8 @@ pub fn list() -> Vec<String> {
 pub fn choose(all: &[String], fixed: Option<&str>, picked: Option<&str>) -> Option<String> {
     if let Some(f) = fixed { return all.iter().find(|n| *n == f).cloned(); }
     if let Some(p) = picked { if let Some(n) = all.iter().find(|n| *n == p) { return Some(n.clone()); } }
-    all.iter().find(|n| n.to_ascii_lowercase().starts_with("vrcsender")).cloned()
+    // The camera itself is number 1. The dolly's extra cameras are 2 to 4, and VRChat's mirror can share a picture too.
+    all.iter().find(|n| n.eq_ignore_ascii_case("VRCSender1")).or(all.iter().find(|n| n.to_ascii_lowercase().starts_with("vrcsender"))).cloned()
 }
 
 enum Lock { Keyed(IDXGIKeyedMutex), Named(HANDLE), None }
@@ -139,6 +140,7 @@ mod tests {
         let n = parse_names(&b);
         assert_eq!(n, ["VRCSender1", "OBS"]);
         assert_eq!(choose(&n, None, None).as_deref(), Some("VRCSender1"));
+        assert_eq!(choose(&["VRCSender3", "VRCSender1"].map(String::from), None, None).as_deref(), Some("VRCSender1"));
         assert_eq!(choose(&n[1..], None, None), None, "never take a stranger's picture by itself");
         assert_eq!(choose(&n, None, Some("OBS")).as_deref(), Some("OBS"));
         assert_eq!(choose(&n, Some("fake"), Some("OBS")), None);

@@ -10,7 +10,7 @@ use std::time::Duration;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Line { Connecting, Up, Down(String), Refused }
 
-pub struct Relay { pub url: String, pub bytes: Arc<AtomicU64>, line: Arc<Mutex<Line>>, stop: Arc<AtomicBool>, socks: Arc<Mutex<Vec<TcpStream>>> }
+pub struct Relay { pub url: String, pub bytes: Arc<AtomicU64>, line: Arc<Mutex<Line>>, stop: Arc<AtomicBool>, cut: Arc<AtomicBool>, /** ffmpeg's, then the server's. */ socks: Arc<Mutex<Vec<TcpStream>>> }
 
 /// Takes `rtsp://host[:port]/path` apart. Refuses anything odd.
 pub fn split(url: &str) -> Option<(String, u16, String)> {
@@ -27,16 +27,21 @@ impl Relay {
         let (host, port, path) = split(url).ok_or_else(bad)?;
         let l = TcpListener::bind("127.0.0.1:0")?;
         let local = l.local_addr()?.port();
-        let r = Relay { url: format!("rtsp://127.0.0.1:{local}/{path}"), bytes: Default::default(), line: Arc::new(Mutex::new(Line::Connecting)), stop: Default::default(), socks: Default::default() };
-        let (line, stop, socks, bytes) = (r.line.clone(), r.stop.clone(), r.socks.clone(), r.bytes.clone());
+        let r = Relay { url: format!("rtsp://127.0.0.1:{local}/{path}"), bytes: Default::default(), line: Arc::new(Mutex::new(Line::Connecting)), stop: Default::default(), cut: Default::default(), socks: Default::default() };
+        let (line, stop, cut, socks, bytes) = (r.line.clone(), r.stop.clone(), r.cut.clone(), r.socks.clone(), r.bytes.clone());
         let (user, key) = (user.to_string(), key.to_string());
         std::thread::Builder::new().name("relay".into()).spawn(move || {
-            let e = go(l, &host, port, local, &user, &key, &line, &stop, &socks, &bytes);
+            let e = go(l, &host, port, local, &user, &key, &line, &stop, &cut, &socks, &bytes);
             for s in socks.lock().unwrap().iter() { let _ = s.shutdown(Shutdown::Both); }
             let mut g = line.lock().unwrap();
             if *g != Line::Refused { *g = Line::Down(e.err().map(|e| plain(&e)).unwrap_or("the connection ended".into())); }
         })?;
         Ok(r)
+    }
+    /// Ends the line to the server in this very moment. What ffmpeg still brings is taken and thrown away, so that it can finish in peace.
+    pub fn cut(&self) {
+        self.cut.store(true, Ordering::SeqCst);
+        if let Some(s) = self.socks.lock().unwrap().get(1) { let _ = s.shutdown(Shutdown::Both); }
     }
     pub fn line(&self) -> Line { self.line.lock().unwrap().clone() }
 }
@@ -112,14 +117,14 @@ fn authorize(a: &Auth, method: &str, uri: &str, user: &str, key: &str) -> String
 }
 
 #[allow(clippy::too_many_arguments)]
-fn go(l: TcpListener, host: &str, port: u16, local: u16, user: &str, key: &str, line: &Mutex<Line>, stop: &AtomicBool, socks: &Mutex<Vec<TcpStream>>, bytes: &AtomicU64) -> io::Result<()> {
+fn go(l: TcpListener, host: &str, port: u16, local: u16, user: &str, key: &str, line: &Mutex<Line>, stop: &AtomicBool, cut: &Arc<AtomicBool>, socks: &Mutex<Vec<TcpStream>>, bytes: &AtomicU64) -> io::Result<()> {
     l.set_nonblocking(true)?;
     let t0 = std::time::Instant::now();
     let mut c = loop {
         match l.accept() {
             Ok((c, _)) => break c,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                if stop.load(Ordering::Relaxed) || t0.elapsed().as_secs() > 25 { return Err(io::Error::new(io::ErrorKind::TimedOut, "the video encoder did not start")); }
+                if stop.load(Ordering::Relaxed) || cut.load(Ordering::SeqCst) || t0.elapsed().as_secs() > 25 { return Err(io::Error::new(io::ErrorKind::TimedOut, "the video encoder did not start")); }
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(e) => return Err(e),
@@ -134,7 +139,7 @@ fn go(l: TcpListener, host: &str, port: u16, local: u16, user: &str, key: &str, 
     }
     let mut s = s.ok_or(last)?;
     socks.lock().unwrap().extend([c.try_clone()?, s.try_clone()?]);
-    if stop.load(Ordering::Relaxed) { return Ok(()); }
+    if stop.load(Ordering::Relaxed) || cut.load(Ordering::SeqCst) { return Ok(()); }
     let _ = s.set_nodelay(true);
     s.set_read_timeout(Some(Duration::from_secs(12)))?;
     s.set_write_timeout(Some(Duration::from_secs(6)))?;
@@ -175,10 +180,11 @@ fn go(l: TcpListener, host: &str, port: u16, local: u16, user: &str, key: &str, 
     c.set_read_timeout(None)?;
     s.set_read_timeout(None)?;
     let (mut s2, mut c2) = (s.try_clone()?, c.try_clone()?);
+    let gone = cut.clone();
     let back = std::thread::spawn(move || {
         let _ = c2.write_all(&sb);
         let _ = io::copy(&mut s2, &mut c2);
-        let _ = c2.shutdown(Shutdown::Both);
+        if !gone.load(Ordering::SeqCst) { let _ = c2.shutdown(Shutdown::Both); }
         let _ = s2.shutdown(Shutdown::Both);
     });
     let mut b = vec![0u8; 65536];
@@ -186,7 +192,8 @@ fn go(l: TcpListener, host: &str, port: u16, local: u16, user: &str, key: &str, 
     let r = loop {
         match c.read(&mut b) {
             Ok(0) => break Ok(()),
-            Ok(n) => { if let Err(e) = s.write_all(&b[..n]) { break Err(e); } bytes.fetch_add(n as u64, Ordering::Relaxed); }
+            Ok(_) if cut.load(Ordering::SeqCst) => {}
+            Ok(n) => { if let Err(e) = s.write_all(&b[..n]) { if cut.load(Ordering::SeqCst) { continue; } break Err(e); } bytes.fetch_add(n as u64, Ordering::Relaxed); }
             Err(e) => break Err(e),
         }
     };
@@ -214,6 +221,28 @@ mod tests {
     fn addresses() {
         assert_eq!(split("rtsp://radio.example.org:554/cam/3"), Some(("radio.example.org".into(), 554, "cam/3".into())));
         for bad in ["http://a/b", "rtsp://a", "rtsp://a:x/b", "rtsp://u:p@a/b", "rtsp://a/b c", "rtsp:///b", "rtsp://a/b\" -y"] { assert!(split(bad).is_none(), "{bad}"); }
+    }
+    /// Nothing reaches the server after `cut`, and ffmpeg can go on writing and end by itself.
+    #[test]
+    fn cut_is_at_once_and_ffmpeg_does_not_notice() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let r = Relay::start(&format!("rtsp://127.0.0.1:{}/cam/3", server.local_addr().unwrap().port()), "cam3", "KEY").unwrap();
+        let (_, port, _) = split(&r.url).unwrap();
+        let mut ff = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        ff.write_all(b"RECORD rtsp://127.0.0.1/cam/3 RTSP/1.0\r\nCSeq: 1\r\n\r\n").unwrap();
+        let (mut s, _) = server.accept().unwrap();
+        let mut buf = vec![];
+        read_msg(&mut s, &mut buf).unwrap();
+        s.write_all(b"RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n").unwrap();
+        read_msg(&mut ff, &mut vec![]).unwrap();
+        ff.write_all(b"before").unwrap();
+        let mut b = [0u8; 6];
+        s.read_exact(&mut b).unwrap();
+        r.cut();
+        for _ in 0..200 { ff.write_all(&[b'x'; 65536]).expect("still taken"); }
+        let mut rest = vec![];
+        let _ = s.read_to_end(&mut rest);
+        assert!(&b == b"before" && rest.is_empty(), "{} bytes came after the cut", rest.len());
     }
     #[test]
     fn login_words() {

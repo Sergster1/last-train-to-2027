@@ -47,8 +47,10 @@ pub struct TestArgs {
     pub todo: Vec<(f32, String)>,
     /// Another folder than VRChat's own for its log.
     pub log: Option<PathBuf>,
-    /// Opens a card for a screenshot: consent or ai.
+    /// Opens a card for a screenshot: consent, trust, more or ai.
     pub card: Option<String>,
+    /// Copies really go into the clipboard. Otherwise tests leave it alone: it belongs to whoever sits at this PC.
+    pub clipboard: bool,
 }
 
 impl Default for Args {
@@ -80,6 +82,7 @@ impl Args {
                 "--test-consent" => t.consent = true,
                 "--test-window" => t.window = true,
                 "--test-hide" => t.hide = true,
+                "--test-clipboard" => t.clipboard = true,
                 "--test-ticket" => t.ticket = Some(v()?),
                 "--test-instance" => t.instance = Some(v()?),
                 "--test-shot" => t.shot = Some(v()?.into()),
@@ -122,6 +125,8 @@ impl Args {
 #[serde(default)]
 pub struct Settings {
     pub instance: String,
+    /// `instance` was typed in by the person. Otherwise the name comes from VRChat's log, see `Shared::instance`.
+    pub typed: bool,
     pub operator: String,
     /// The server, when it was typed in.
     pub server: String,
@@ -136,12 +141,17 @@ pub struct Settings {
     pub style: Style,
     /// Moves the sound against the picture, in milliseconds (positive: sound later). Only by editing the file.
     pub sound_offset_ms: i32,
+    /// Without VRC+: put the camera to a new place for every shot, see `Glide` in oscio.rs. Off: it stays where it hangs and only zooms. Only by editing the file.
+    pub pose_fly: bool,
+    /// Then so many seconds of each shot the camera flies. While it flies the person's thumbsticks steer the camera and they cannot walk, therefore 0: it is only put
+    /// there, and zooms slowly. Only by editing the file, or by the host for a try (`/cam glide N`).
+    pub pose_glide: f64,
     pub ai: crate::ai::AiSettings,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { instance: String::new(), operator: String::new(), server: String::new(), me: Identity::default(), sound: false, photos: true, passengers: true, style: Style::Gentle, sound_offset_ms: 0, ai: Default::default() }
+        Settings { instance: String::new(), typed: false, operator: String::new(), server: String::new(), me: Identity::default(), sound: false, photos: true, passengers: true, style: Style::Gentle, sound_offset_ms: 0, pose_fly: true, pose_glide: 0.0, ai: Default::default() }
     }
 }
 
@@ -153,6 +163,7 @@ impl Settings {
         s.ai.key = unprotect(&s.ai.key_protected).unwrap_or_default();
         s.ai.tidy();
         s.sound_offset_ms = s.sound_offset_ms.clamp(-120, 500);
+        s.pose_glide = if s.pose_glide.is_finite() { s.pose_glide.clamp(0.0, 99.0) } else { 0.0 };
         s
     }
 
@@ -208,6 +219,9 @@ pub fn server_file() -> Option<String> {
     t.trim_start_matches('\u{feff}').lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).and_then(server_address)
 }
 
+/// The address given when this program was built (build.ps1 -Server). For a program that was moved away from its server.txt. None in a build of your own.
+pub fn built_in() -> Option<String> { option_env!("PLATFORM_CAMERA_SERVER").and_then(server_address) }
+
 /// `N-KEY`: a camera's number and its key, 24 characters of A-Z2-9 (made by the owner) or 64 of 0-9a-f (made by this program).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Ticket { pub n: u8, pub key: String }
@@ -248,12 +262,13 @@ mod tests {
         let d = std::env::temp_dir().join(format!("platcam-test-{}", std::process::id()));
         let a = Args { appdata: Some(d.clone()), ..Default::default() };
         let me = Identity { key: "ab12".repeat(16), code: "NEON-OWL-42".into(), n: 3, ..Default::default() };
-        let s = Settings { instance: "Rooftop 03".into(), me, ai: crate::ai::AiSettings { key: "sk-very-private".into(), ..Default::default() }, ..Default::default() };
+        let s = Settings { instance: "Rooftop 03".into(), typed: true, me, ai: crate::ai::AiSettings { key: "sk-very-private".into(), ..Default::default() }, ..Default::default() };
         s.save(&a).unwrap();
         let raw = std::fs::read_to_string(d.join("settings.json")).unwrap();
         assert!(!raw.contains("ab12ab12") && !raw.contains("very-private") && raw.contains("Rooftop 03"));
         assert!(Settings::load(&a).me.ticket() == s.me.ticket() && Settings::load(&a).ai.key == s.ai.key);
         assert!(!Settings::default().sound, "sound is off until somebody wants it");
+        assert!(Settings::default().pose_glide == 0.0, "nobody loses their thumbsticks without wanting it");
         let _ = std::fs::remove_file(d.join("settings.json"));
         let _ = std::fs::remove_dir(d);
     }

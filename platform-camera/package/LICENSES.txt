@@ -11,5 +11,6 @@ ffmpeg.exe
   Whoever passes this zip on passes on a GPL program: keep these files with it, and keep the source available.
 
 PlatformCamera.exe
-  MIT licence, source code where you got this program. Written in Rust with open-source libraries. Their names, licences and notices are in THIRD-PARTY.txt.
+  PolyForm Noncommercial License 1.0.0, see LICENSE.txt. This is for
+  PlatformCamera.exe only, not for ffmpeg.exe. Written in Rust with open-source libraries. Their names, licences and notices are in THIRD-PARTY.txt.
   VRChat, Spout, Claude and ChatGPT are names of their owners. This program is not made or endorsed by them.

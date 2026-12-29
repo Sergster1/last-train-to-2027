@@ -1,8 +1,9 @@
 //! Reads the log that VRChat itself writes on this PC, because only VRChat knows where we are and who comes and goes. Two things are taken from it:
 //! what kind of instance this is, so that the camera stops by itself in a private one (place.rs), and how many people are in it.
 //! Only the number leaves this file, and a scrambled code of the instance. Names and user ids are read, turned into a random-looking number for
-//! this one evening, and forgotten with the line they stood in. The lines are handled as bytes: a panic can then never quote one.
+//! this one evening, and forgotten with the line they stood in. For the name plate also the world's name and the instance's number, never of a private one. The lines are handled as bytes: a panic can then never quote one.
 use crate::clock::now;
+use crate::config::name;
 use crate::join::sign;
 use crate::place::{Kind, Place};
 use crate::shared::{Aboard, Shared, State};
@@ -35,6 +36,9 @@ pub struct Log {
     people: bool,
     /// The full instance id, as long as we are in it. Never shown, logged or sent.
     room: String,
+    /// The world's name. VRChat says it before the id (`Entering Room`) and after it (`Joining or Creating Room`).
+    world: String,
+    coming: String,
     here: HashSet<u64>,
     ours: bool,
     /// How many instances were joined since VRChat started.
@@ -44,7 +48,7 @@ pub struct Log {
 }
 
 impl Log {
-    pub fn new(host: &str, people: bool) -> Log { Log { host: host.into(), people, room: String::new(), here: HashSet::new(), ours: false, joins: 0, hash: RandomState::new(), half: vec![] } }
+    pub fn new(host: &str, people: bool) -> Log { Log { host: host.into(), people, room: String::new(), world: String::new(), coming: String::new(), here: HashSet::new(), ours: false, joins: 0, hash: RandomState::new(), half: vec![] } }
 
     pub fn feed(&mut self, new: &[u8]) {
         for part in new.split_inclusive(|b| *b == b'\n') {
@@ -67,10 +71,14 @@ impl Log {
             else if let Some(who) = x.strip_prefix(b"OnPlayerJoined ") { if self.here.len() < 10 * MOST { self.here.insert(self.hash.hash_one(person(who))); } }
             else if let Some(who) = x.strip_prefix(b"OnPlayerLeft ") { self.here.remove(&self.hash.hash_one(person(who))); }
             else if x == b"OnLeftRoom" { self.leave(); }
+            else if let Some(world) = x.strip_prefix(b"Entering Room: ").or(x.strip_prefix(b"Joining or Creating Room: ")) {
+                *(if self.room.is_empty() { &mut self.coming } else { &mut self.world }) = String::from_utf8_lossy(world).into_owned();
+            }
             else if let Some(id) = x.strip_prefix(b"Joining ").filter(|id| id.starts_with(b"wrld_")) {
                 self.leave();
                 self.joins += 1;
                 self.room = String::from_utf8_lossy(id).into_owned();
+                self.world = std::mem::take(&mut self.coming);
             }
         } else if !self.people {
         } else if let Some(url) = [&b"[Video Playback] Attempting to resolve URL '"[..], b"[Video Playback] Resolving URL '", b"[AVProVideo] Opening "].iter().find_map(|p| l.strip_prefix(*p)) {
@@ -78,7 +86,15 @@ impl Log {
         }
     }
 
-    fn leave(&mut self) { self.room.clear(); self.here.clear(); self.ours = false; }
+    /// `NAME #NUMBER` for the name plate, 40 characters at most with the number kept. Of the id only its number, and only if it is one. Empty for a private place.
+    pub fn plate(&self) -> String {
+        if self.kind().is_none_or(Kind::private) || self.world.trim().is_empty() { return String::new(); }
+        let number = self.room.split_once(':').map_or("", |x| x.1.split('~').next().unwrap_or(""));
+        let tail = if (1..=8).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit()) { format!(" #{number}") } else { String::new() };
+        name(&self.world, 40 - tail.len()) + &tail
+    }
+
+    fn leave(&mut self) { self.world.clear(); self.room.clear(); self.here.clear(); self.ours = false; }
 
     /// None while we are between two instances, or before the first.
     pub fn kind(&self) -> Option<Kind> { (!self.room.is_empty()).then(|| Kind::of(&self.room)) }
@@ -174,8 +190,8 @@ pub fn run(s: Arc<Shared>) {
     while !s.stopping() {
         let (count, joined) = { let g = s.settings(); (g.passengers, g.me.joined()) };
         let host = s.st().radio.as_ref().map(|r| r.1.clone()).unwrap_or_default();
-        let ours = s.vr_pid().filter(|_| joined);
-        if let Some(pid) = ours {
+        let count = count && joined; // before that only the instance itself is read, for the name plate
+        if let Some(pid) = s.vr_pid() {
             // Now and then: which games run, and where are their logs? Ours comes first.
             if now() > looked || games.first().is_none_or(|g| g.pid != pid) {
                 looked = now() + 5 * crate::clock::SECOND;
@@ -196,7 +212,11 @@ pub fn run(s: Arc<Shared>) {
         }
         let place = strictest(&games.iter().map(Game::place).collect::<Vec<_>>());
         let here: Vec<_> = games.iter().map(|g| g.log.as_ref().map(|o| (o.path.clone(), o.log.joins))).collect();
-        if here != was { was = here; visit += 1; }
+        if here != was {
+            was = here;
+            visit += 1;
+            for l in games.iter().filter_map(|g| g.log.as_ref()).map(|o| &o.log).filter(|l| l.kind() == Some(Kind::Unknown)) { logln!("a kind of instance I do not know, so it counts as private: {}", Kind::odd(&l.room)); }
+        }
         s.arrive(place, visit, whole.then_some(read));
 
         let log = games.first().and_then(|g| g.log.as_ref()).map(|o| &o.log);
@@ -213,6 +233,7 @@ pub fn run(s: Arc<Shared>) {
             st.aboard = aboard;
             let room = log.map_or("", |l| &l.room);
             if st.room != room { st.room = room.into(); }
+            if matches!(place, Place::Here(k) if !k.private()) { let plate = log.map(Log::plate).unwrap_or_default(); if st.plate != plate { st.plate = plate; } }
         }
         std::thread::sleep(if s.wants() { LOOK } else { 4 * LOOK });
     }
@@ -347,6 +368,25 @@ mod tests {
     }
 
     #[test]
+    fn the_name_plate() {
+        let of = |world: &str, id: &str| log(&[line(&format!("[Behaviour] Entering Room: {world}")), line(&format!("[Behaviour] Joining {id}")), line(&format!("[Behaviour] Joining or Creating Room: {world}"))]).plate();
+        assert_eq!(of("Some Bar", "wrld_a:48213~hidden(usr_1)~region(us)"), "Some Bar #48213");
+        assert_eq!(of("Some Bar", "wrld_a:48213"), "Some Bar #48213");
+        for (id, is) in [("wrld_a:48213~private(usr_1)~region(us)", ""), ("wrld_a:48213~private(usr_1)~canRequestInvite", ""), ("wrld_a:48213~new(usr_1)", ""), ("wrld_a:usr_1~region(us)", "Some Bar"), ("wrld_a:123456789", "Some Bar")] { assert_eq!(of("Some Bar", id), is, "{id}"); }
+        let long = of(&"夜".repeat(60), "wrld_a:48213");
+        assert!(long.chars().count() == 40 && long.ends_with(" #48213"));
+        // The name of the instance before is never put to a new number, whatever comes first.
+        let mut l = log(&[line("[Behaviour] Entering Room: One"), line("[Behaviour] Joining wrld_a:1")]);
+        assert_eq!(l.plate(), "One #1");
+        l.feed(line("[Behaviour] Joining wrld_b:2").as_bytes());
+        assert_eq!(l.plate(), "");
+        l.feed(line("[Behaviour] Joining or Creating Room: Two").as_bytes());
+        assert_eq!(l.plate(), "Two #2");
+        l.feed(line("[Behaviour] OnLeftRoom").as_bytes());
+        assert_eq!(l.plate(), "");
+    }
+
+    #[test]
     fn what_a_beat_says() {
         let say = |aboard, on, radio: bool| { let mut b = json!({}); tell(&State { aboard, room: WORLD.into(), radio: radio.then(|| ("k".into(), HOST.into())), ..Default::default() }, on, &mut b); b };
         let r = ride("k", WORLD).unwrap();
@@ -385,6 +425,7 @@ mod tests {
             let args = Args { server, appdata: Some(d.join("own")), test: crate::config::TestArgs { log: Some(d.clone()), ..Default::default() }, ..Default::default() };
             let s = Shared::new(args, Settings { operator: "Host".into(), me: Identity { key: "ab12".repeat(16), n: 3, ..Default::default() }, ..Default::default() });
             s.vr.store(std::process::id(), Ordering::Relaxed); // this process stands for VRChat
+            s.frames().push_back(Arc::new(crate::shared::Frame { t: now() + 1000 * crate::clock::SECOND, nv12: vec![] })); // and has its camera open
             for f in [run as fn(Arc<Shared>), crate::net::run] { let s = s.clone(); std::thread::spawn(move || f(s)); }
             (s, got)
         };
@@ -397,6 +438,7 @@ mod tests {
         wait(&got, &ride("0123", WORLD).unwrap());
         f.write_all(join(4).as_bytes()).unwrap();
         wait(&got, r#""aboard":4"#);
+        assert!(!String::from_utf8_lossy(&got.lock().unwrap()).contains("Some Bar"), "a private instance is not named");
         assert!(!String::from_utf8_lossy(&got.lock().unwrap()).contains("place"), "the kind of instance is told only while its picture is sent");
         // Sending from there anyway: the word for it, and nothing else. Then on to another one, and into a private one.
         s.consent.store(true, Ordering::Relaxed);
@@ -407,6 +449,7 @@ mod tests {
         f.write_all([line("[Behaviour] OnLeftRoom"), enter("wrld_two:7~hidden(usr_x)"), join(1), radio()].concat().as_bytes()).unwrap();
         wait(&got, r#""place":"friends+""#);
         wait(&got, r#""aboard":1"#);
+        wait(&got, r##""instance":"Some Bar #7""##);
         f.write_all(enter("wrld_two:7~private(usr_x)~canRequestInvite").as_bytes()).unwrap();
         let t = Instant::now();
         while s.wants() { assert!(t.elapsed() < Duration::from_secs(2)); std::thread::sleep(Duration::from_millis(5)); }
@@ -430,7 +473,7 @@ mod tests {
         assert!(own.iter().any(|e| e.file_name() == "log.txt"));
         for e in own { all += &std::fs::read_to_string(e.path()).unwrap(); }
         assert!(all.contains("passengers: counting"));
-        for secret in ["Guest", "Zaphod", "OnPlayer", "usr_", "wrld_", "48213", "private(", "canRequest", "invite+", "Behaviour", "output_log"] { assert!(!all.contains(secret), "{secret} got out"); }
+        for secret in ["Guest", "Zaphod", "OnPlayer", "usr_", "wrld_", "48213", "private(", "region(", "hidden(", "~", "canRequest", "invite+", "Behaviour", "output_log"] { assert!(!all.contains(secret), "{secret} got out"); }
         let _ = std::fs::remove_dir_all(d);
     }
 
