@@ -146,12 +146,14 @@ pub struct Settings {
     /// Then so many seconds of each shot the camera flies. While it flies the person's thumbsticks steer the camera and they cannot walk, therefore 0: it is only put
     /// there, and zooms slowly. Only by editing the file, or by the host for a try (`/cam glide N`).
     pub pose_glide: f64,
+    /// With VRC+: so many bytes of shots go to VRChat at once, never more than 3500, see `REEL_SIZE` in cameraman.rs. Only by editing the file.
+    pub reel_size: usize,
     pub ai: crate::ai::AiSettings,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { instance: String::new(), typed: false, operator: String::new(), server: String::new(), me: Identity::default(), sound: false, photos: true, passengers: true, style: Style::Gentle, sound_offset_ms: 0, pose_fly: true, pose_glide: 0.0, ai: Default::default() }
+        Settings { instance: String::new(), typed: false, operator: String::new(), server: String::new(), me: Identity::default(), sound: false, photos: true, passengers: true, style: Style::Gentle, sound_offset_ms: 0, pose_fly: true, pose_glide: 0.0, reel_size: crate::cameraman::REEL_SIZE, ai: Default::default() }
     }
 }
 
@@ -217,6 +219,12 @@ pub fn server_address(s: &str) -> Option<String> {
 pub fn server_file() -> Option<String> {
     let t = std::fs::read_to_string(std::env::current_exe().ok()?.with_file_name("server.txt")).ok()?;
     t.trim_start_matches('\u{feff}').lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).and_then(server_address)
+}
+
+/// For a short test in the real game: `# test reel 25` in server.txt next to the program (or PLATCAM_TEST_REEL=25) makes the first two reels about so many seconds long. Nobody else has that line.
+pub fn trial() -> Option<f64> {
+    let line = || { let t = std::fs::read_to_string(std::env::current_exe().ok()?.with_file_name("server.txt")).ok()?; t.lines().find_map(|l| l.trim().strip_prefix("# test reel ").map(str::to_string)) };
+    std::env::var("PLATCAM_TEST_REEL").ok().or_else(line)?.trim().parse().ok().filter(|x| (10.0..=600.0).contains(x))
 }
 
 /// The address given when this program was built (build.ps1 -Server). For a program that was moved away from its server.txt. None in a build of your own.

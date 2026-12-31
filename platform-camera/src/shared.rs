@@ -124,8 +124,11 @@ pub struct State {
     pub zoom: Option<f32>,
     pub smooth: Option<bool>,
     pub look_at_me: Option<bool>,
+    /// The camera is fixed in the world. Nothing here ever switches it on.
+    pub lock: Option<bool>,
     pub exposure: Option<f32>,
     pub fly_speed: Option<f32>,
+    pub exposure_at: i64,
     /// Whether VRChat plays a camera path, and when it said so.
     pub dolly: Option<(bool, i64)>,
     /// How often the avatar changed.
@@ -140,6 +143,8 @@ pub struct State {
     pub marked: bool,
     /// Leave this path now; look a little higher or lower.
     pub cut: bool,
+    /// Because nothing but a wall or darkness was in the picture.
+    pub wall: bool,
     pub aim: f32,
     pub cam_active: bool,
     pub cam_note: String,
@@ -369,7 +374,7 @@ impl Shared {
         self.photos.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.still();
     }
-    /// The camera stops at once, and VRChat gets no more messages.
+    /// The camera stops. In a private place VRChat gets no more messages from this moment on, else only what brings the camera home: see `last` in oscio.rs.
     pub fn still(&self) { let mut w = self.wish(); w.style = Style::Off; w.halt += 1; }
     /// Stops sending. A reason is shown to the person.
     pub fn halt(&self, why: &str) {

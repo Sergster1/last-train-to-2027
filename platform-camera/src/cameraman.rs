@@ -1,7 +1,9 @@
 //! The auto camera: which path the in-game camera flies next. Pure arithmetic, no OSC and no AI here.
 //! It films everybody, not the person who runs the program: fixed cameras around a marked spot, the middle of the crowd, facing the stage.
-//! VRChat's own Camera Dolly (VRC+) flies the paths; without VRC+ oscio.rs writes the places from `expected` itself. Paths are sent relative to the player (origin between their feet, x to their right, y up,
-//! z the way they face), because that needs no map; the player is only the reference point. This never takes their thumbsticks.
+//! VRChat's own Camera Dolly (VRC+) flies the paths; without VRC+ oscio.rs writes the places from `expected` itself. While no path plays VRChat shows the place where the person's own camera hangs, often
+//! somebody's feet (measured Dec 31). So many shots go to VRChat at once, as a `reel`: one path each, played one after the other with a hard cut and no break between them. They are fixed in the world,
+//! around the mark, so it does not matter how the player dances. Only when it is not known where the player stands are they relative to the player (origin between their feet, x to their right, y up,
+//! z the way they face). This never takes their thumbsticks.
 //! Angles: pitch positive looks down, yaw positive turns right.
 use serde_json::json;
 use std::collections::VecDeque;
@@ -23,11 +25,19 @@ const HEADS: f32 = 1.5;
 const CAMERA: f32 = 1.4;
 /// Points of a path. The first and the last only shape the curve.
 const POINTS: usize = 9;
+/// So many shots in one reel at most. Two points for each, a straight ride, are enough (measured in the real game on Dec 31).
+pub const REEL: usize = 16;
+/// An import never has more bytes than this. Measured: 3 501 worked; 4 558 and more were ignored without a word, and the old reel played again. Probably 4 096 for the whole message.
+pub const REEL_SIZE: usize = 3500;
+/// A longer ride gets a third point in its middle: 60 s are the most for a point.
+const RIDE: f64 = 55.0;
 pub const DEFAULT_ZOOM: f32 = 45.0;
 /// How much farther than asked VRChat's local x and z may count, as far as it is believable.
 pub const SCALES: std::ops::RangeInclusive<f32> = 0.2..=6.0;
 /// Farther than this from the mark the player is somewhere else, and the crowd they stand in counts.
-const ELSEWHERE: f32 = 30.0;
+pub const ELSEWHERE: f32 = 30.0;
+/// The same as long as nobody has marked the middle: then it was only taken from where the player stood at first.
+pub const STRAYED: f32 = 20.0;
 
 /// The shots there are. The AI may name one of these and nothing else.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,7 +91,13 @@ pub struct Path { pub json: String, pub secs: f64, pub kind: Kind, pub size: f32
 
 /// The shot on its way: everything needed to know where the camera should be now, and to send the rest of it again.
 #[derive(Clone, Copy, Debug)]
-struct Shot { kind: Kind, side: f32, size: f32, zoom: f32, from: f64, secs: f64, player: Mark }
+struct Shot { kind: Kind, side: f32, size: f32, zoom: f32, from: f64, secs: f64, player: Mark, lift: f32,
+    /// Part of a reel: straight and with the same speed from its first place to its last.
+    ride: bool }
+
+/// One shot of a reel: when it begins, and how many had been chosen by then.
+#[derive(Clone, Copy, Debug)]
+struct Cut { shot: Shot, at: f64, n: usize, ordered: bool }
 
 /// What is known about one kind of shot at this mark.
 #[derive(Clone, Copy, Debug)]
@@ -97,6 +113,22 @@ pub struct Cameraman {
     pub reach: f32,
     /// Looks this much higher (metres), when somebody said that the faces are too high in the picture.
     pub lift: f32,
+    /// `ELSEWHERE` or `STRAYED`.
+    pub far: f32,
+    /// The mark is a real place in the world: reels are fixed there. Else they are relative to the player.
+    pub world: bool,
+    /// So many characters in one reel, fewer if VRChat does not take that many.
+    pub most: usize,
+    /// Only for a test in the real game: a reel of about so many seconds.
+    pub trial: Option<f64>,
+    /// The reel in VRChat, which shot of it runs, and how many seconds later than planned VRChat is by now.
+    reel: Vec<Cut>,
+    i: usize,
+    slip: f64,
+    /// The next shot did not come: only a part of the reel was loaded.
+    pub missed: bool,
+    /// Kinds that turned out to be blocked after the reel was made.
+    spoilt: [bool; 5],
     player: Mark,
     n: usize,
     now: Option<Shot>,
@@ -134,6 +166,13 @@ pub fn still(height: f32, z: f32, exposure: f32) -> (String, f64) {
     (serde_json::Value::from(vec![point(true, &p, DEFAULT_ZOOM, exposure, 0.3); 7]).to_string(), 1.2)
 }
 
+/// Stands at one place in the world (nearly: two centimetres between the two points, so that it is a path).
+pub fn there(p: &Pose, zoom: f32, exposure: f32) -> (String, f64) {
+    let mut a = *p;
+    a.pos[1] += 0.02;
+    (serde_json::Value::from([a, *p].map(|p| point(false, &p, zoom, exposure, 0.5)).to_vec()).to_string(), 0.5)
+}
+
 /// From one place in the world to another, eased: the way back to where the person had put the camera.
 pub fn back(from: &Pose, to: &Pose, zoom: (f32, f32), exposure: f32) -> (String, f64) {
     let secs = (distance(from, to) as f64 * 1.875 / 1.2).clamp(2.5, 9.0);
@@ -148,9 +187,10 @@ pub fn back(from: &Pose, to: &Pose, zoom: (f32, f32), exposure: f32) -> (String,
 
 impl Cameraman {
     pub fn new(style: Style, scale: f32, exposure: f32) -> Cameraman {
-        Cameraman { style, scale, exposure, mark: Mark::default(), reach: 1.0, lift: 0.0, player: Mark::default(), n: 0, now: None, wish: None, order: None, room: [OPEN; 5], moves: Default::default() }
+        Cameraman { style, scale, exposure, mark: Mark::default(), reach: 1.0, lift: 0.0, far: ELSEWHERE, world: false, most: REEL_SIZE, trial: None, reel: Vec::new(), i: 0, slip: 0.0, missed: false, spoilt: [false; 5], player: Mark::default(), n: 0, now: None, wish: None, order: None, room: [OPEN; 5], moves: Default::default() }
     }
 
+    pub fn player(&self) -> Mark { self.player }
     pub fn kind(&self) -> Option<Kind> { self.now.map(|s| s.kind) }
     pub fn back_is_open(&self) -> bool { self.room[0].rest == 0 }
 
@@ -173,7 +213,7 @@ impl Cameraman {
     /// The player is here now. Far away from the mark this is another crowd: film that one. True if so.
     pub fn stands(&mut self, p: Mark) -> bool {
         self.player = p;
-        let far = apart(&p.feet, &self.mark.feet) > ELSEWHERE;
+        let far = apart(&p.feet, &self.mark.feet) > self.far;
         if far { self.set_mark(p); }
         far
     }
@@ -187,6 +227,7 @@ impl Cameraman {
         let r = &mut self.room[s.kind.family()];
         r.proven = false;
         r.wall = s.size;
+        self.spoilt[s.kind.family()] = true;
         if s.size > 0.3 { r.size = s.size * 0.62; } else { r.rest = 17; }
         self.wish = None;
     }
@@ -201,6 +242,18 @@ impl Cameraman {
 
     /// `to_midnight`: seconds until the next midnight, negative for the time since the last one.
     pub fn next(&mut self, to_midnight: Option<f64>) -> Path {
+        let (proven, ordered) = self.pick(to_midnight);
+        self.told();
+        Path { ordered, ..self.path(proven) }
+    }
+
+    fn told(&mut self) {
+        if let Some(s) = self.now { self.moves.push_back(s.kind.name()); }
+        if self.moves.len() > 6 { self.moves.pop_front(); }
+    }
+
+    /// Chooses the next shot. Whether it was clear before, and whether the host asked for it.
+    fn pick(&mut self, to_midnight: Option<f64>) -> (bool, bool) {
         let last = self.now.map(|n| n.kind);
         let fits = |k: Kind| last.is_none_or(|l| l.family() != k.family());
         let wish = self.wish.take().filter(|w| fits(w.kind));
@@ -223,13 +276,99 @@ impl Cameraman {
         let secs = if let Some(t) = countdown { (t + 3.0).max(10.0) } else if self.style == Style::Party && k.family() != 2 { 10.0 + (self.n * 3 % 5) as f64 * 0.5 } else { 14.0 + (self.n * 5 % 5) as f64 * 0.5 };
         let zoom = if let Some((_, z)) = order { z } else { wish.filter(|w| w.kind == k).map_or(1.0, |w| w.zoom.clamp(0.9, if matches!(k, Kind::Back | Kind::Rise) { 1.0 } else { 1.1 })) };
         let Room { size, proven, .. } = self.room[k.family()];
-        self.now = Some(Shot { kind: k, side: if self.n % 2 == 0 { 1.0 } else { -1.0 }, size, zoom, from: 0.0, secs, player: self.player });
-        self.moves.push_back(k.name());
-        if self.moves.len() > 6 { self.moves.pop_front(); }
-        Path { ordered: order.is_some(), ..self.path(proven) }
+        self.now = Some(Shot { kind: k, side: if self.n % 2 == 0 { 1.0 } else { -1.0 }, size, zoom, from: 0.0, secs, player: self.player, lift: self.lift, ride: false });
+        (proven, order.is_some())
     }
 
-    /// The rest of the present shot, aimed anew because the player moved or turned. `done`: how much of it has been shown.
+    /// Many shots at once: the text for `/dolly/Import` and how many seconds they take. A midnight on the way gets its long shot from behind in the middle of it, so that nothing begins anew then.
+    pub fn reel(&mut self, to_midnight: Option<f64>) -> (String, f64) {
+        let (rest, last) = (self.room.map(|r| r.rest), self.now);
+        let (mut pts, mut at) = (Vec::new(), 0.0);
+        self.reel.clear();
+        let mut size = 2;
+        for i in 0..REEL {
+            let before = (self.n, self.now, self.order, self.wish.clone(), self.room);
+            let (_, ordered) = self.pick(to_midnight.map(|t| t - at));
+            let mut shot = Shot { ride: true, ..self.now.expect("a shot") };
+            if let Some(x) = self.trial {
+                if at > x - 5.0 { (self.n, self.now, self.order, self.wish, self.room) = before; break; }
+                if shot.secs < 20.0 { shot.secs = shot.secs.min(x / 2.0); }
+            }
+            let more = self.ride(&shot, i);
+            size += more.iter().map(|p| p.to_string().len() + 1).sum::<usize>();
+            // Too much: this shot comes in the next reel.
+            if i > 0 && size > self.most.min(REEL_SIZE) { (self.n, self.now, self.order, self.wish, self.room) = before; break; }
+            pts.extend(more);
+            self.reel.push(Cut { shot, at, n: self.n, ordered });
+            at += shot.secs;
+        }
+        // What is only planned has not been shown yet: see `enter`.
+        for (r, rest) in self.room.iter_mut().zip(rest) { r.rest = rest; }
+        (self.now, self.spoilt, self.i, self.slip) = (last, [false; 5], 0, 0.0);
+        (serde_json::Value::from(pts).to_string(), at)
+    }
+
+    /// Shot `i` of the reel is on.
+    pub fn enter(&mut self, i: usize) -> Option<Path> {
+        let c = *self.reel.get(i)?;
+        for r in &mut self.room { r.rest = r.rest.saturating_sub(1); }
+        (self.i, self.n, self.now) = (i, c.n, Some(c.shot));
+        self.told();
+        let r = self.room[c.shot.kind.family()];
+        Some(Path { json: String::new(), secs: c.shot.secs, kind: c.shot.kind, size: c.shot.size, zoom: self.at(&c.shot, 1.0).1, proven: r.proven && (r.size - c.shot.size).abs() < 0.001, ordered: c.ordered })
+    }
+
+    pub fn place(&self) -> (usize, usize) { (self.i, self.reel.len()) }
+    /// When the shot that runs began, in seconds since the reel did, and how long it still takes at `x`.
+    pub fn begun(&self) -> f64 { self.reel.get(self.i).map_or(0.0, |c| c.at + self.slip) }
+    pub fn left(&self, x: f64) -> f64 { self.reel.get(self.i).map_or(0.0, |c| self.begun() + c.shot.secs - x) }
+
+    /// `x` seconds into the reel and the camera seen at `seen` (None: not just now, and `told`: VRChat does tell it): is the next shot on? VRChat's cut comes a little later each time, so the picture's jump counts, not only the clock.
+    pub fn cuts(&mut self, x: f64, seen: Option<&Pose>, told: bool) -> bool {
+        self.missed = false;
+        let Some(next) = self.reel.get(self.i + 1).copied() else { return false };
+        let over = -self.left(x);
+        // VRChat takes a little longer than the Duration, 1 to 3 % (measured): twice that is waited for. As long as the camera flies along, that is no fault.
+        let late = (self.now.map_or(0.0, |s| s.secs) * 0.06).max(1.5);
+        let Some(p) = seen else { self.missed = told && over > late; return over >= if told { late } else { 0.0 } };
+        let (Some(now), then) = (self.now, self.at(&next.shot, 0.0).0) else { return over >= 0.0 };
+        if over < -0.3 { return false; }
+        let jumped = distance(p, &then) < distance(p, &self.at(&now, 1.0).0);
+        if jumped { self.slip += over; }
+        self.missed = !jumped && over > late;
+        jumped || self.missed
+    }
+
+    /// Something was in the way of this kind of shot since the reel was made.
+    pub fn next_is_spoilt(&self) -> bool { self.reel.get(self.i + 1).is_some_and(|c| self.spoilt[c.shot.kind.family()]) }
+    /// The host has ordered something that is not in the reel.
+    pub fn has_order(&self) -> bool { self.order.is_some() }
+    /// The AI would like something else than what comes next. If it is what comes, the wish is fulfilled.
+    pub fn has_wish(&mut self) -> bool {
+        let next = self.reel.get(self.i + 1).map(|c| c.shot.kind);
+        if self.wish.as_ref().is_some_and(|w| Some(w.kind) == next && (w.zoom - 1.0).abs() < 0.05) { self.wish = None; }
+        self.wish.as_ref().is_some_and(|w| self.now.is_none_or(|n| n.kind.family() != w.kind.family()))
+    }
+
+    /// The camera is not where the reel has it. Is the crowd well in the picture all the same?
+    pub fn shows(&self, p: &Pose, done: f64) -> bool {
+        let Some((made, zoom)) = self.expected(done) else { return false };
+        let m = into(&self.mark, p.pos);
+        m[1] > HEADS && m[0].hypot(m[2]) < LEASH * 1.2 && !(30.0..150.0).contains(&p.pitch) && self.sees(p, zoom) >= 0.75 * self.sees(&made, zoom)
+    }
+
+    /// Which share of a crowd around the mark is in the part of the picture that viewers see.
+    fn sees(&self, cam: &Pose, zoom: f32) -> f32 {
+        let (f, (s, k)) = (18.4 * zoom, cam.pitch.to_radians().sin_cos());
+        let all = (-2..=2).flat_map(|x| (-2..=2).map(move |z| [x as f32 * 1.4, HEADS, z as f32 * 1.4]));
+        all.filter(|h| {
+            let v = into(&Mark { feet: cam.pos, yaw: cam.yaw }, out(&self.mark, *h));
+            let (y, z) = (v[1] * k + v[2] * s, v[2] * k - v[1] * s);
+            z > 0.3 && (v[0] / z * f).abs() < 640.0 && (y / z * f).abs() < 230.0
+        }).count() as f32 / 25.0
+    }
+
+    /// The rest of the present shot, made anew for a player who moved or turned. `done`: how much of it has been shown. Since the reels are fixed in the world only a test uses it.
     pub fn again(&mut self, done: f64) -> Option<Path> {
         let me = self.player;
         let s = self.now.as_mut()?;
@@ -249,22 +388,49 @@ impl Cameraman {
         Pose { pos: [p[0] / self.scale, p[1], p[2] / self.scale], pitch: w.pitch, yaw: wrap(w.yaw - player.yaw), roll: 0.0 }
     }
 
-    fn path(&self, proven: bool) -> Path {
-        let s = self.now.expect("a shot");
-        let step = s.secs / (POINTS - 3) as f64;
+    /// One shot of a reel, from path number `first` on, in as few letters as possible.
+    fn ride(&self, s: &Shot, path: usize) -> Vec<serde_json::Value> {
+        let n = if s.secs > RIDE { 2 } else { 1 };
+        let r = |v: f32, k: f64| (v as f64 * k).round() / k;
         let mut before: Option<f32> = None;
-        let pts: Vec<_> = (0..POINTS).map(|i| {
-            let (w, z) = self.at(&s, s.from + (1.0 - s.from) * (i as f64 - 1.0) / (POINTS - 3) as f64);
-            let mut p = self.to_local(&s.player, &w);
+        (0..=n).map(|k| {
+            let (w, z) = self.at(s, k as f64 / n as f64);
+            let mut p = if self.world { w } else { self.to_local(&s.player, &w) };
+            if let Some(b) = before { p.yaw = b + wrap(p.yaw - b); }
+            before = Some(p.yaw);
+            // The time of a point is that until the next one: that of the last does not count.
+            let mut q = json!({"IsLocal": !self.world, "PathIndex": path, "Duration": if k < n { (s.secs / n as f64 * 100.0).round() / 100.0 } else { 1.0 }, "Zoom": r(z, 10.0),
+                "Position": {"X": r(p.pos[0], 100.0), "Y": r(p.pos[1], 100.0), "Z": r(p.pos[2], 100.0)}, "Rotation": {"X": r(p.pitch, 10.0), "Y": r(p.yaw, 10.0), "Z": 0.0}});
+            if self.exposure != 0.0 { q["Exposure"] = r(self.exposure, 100.0).into(); }
+            q
+        }).collect()
+    }
+
+    fn points(&self, s: &Shot, n: usize, local: bool) -> Vec<serde_json::Value> {
+        let step = s.secs / (n - 3) as f64;
+        let mut before: Option<f32> = None;
+        (0..n).map(|k| {
+            let (w, z) = self.at(s, s.from + (1.0 - s.from) * (k as f64 - 1.0) / (n - 3) as f64);
+            let mut p = if local { self.to_local(&s.player, &w) } else { w };
             if let Some(b) = before { p.yaw = b + wrap(p.yaw - b); } // never the long way round
             before = Some(p.yaw);
-            point(true, &p, z, self.exposure, step)
-        }).collect();
+            point(local, &p, z, self.exposure, step)
+        }).collect()
+    }
+
+    fn path(&self, proven: bool) -> Path {
+        let s = self.now.expect("a shot");
+        let pts = self.points(&s, POINTS, true);
         Path { json: serde_json::Value::from(pts).to_string(), secs: s.secs, kind: s.kind, size: s.size, zoom: self.at(&s, 1.0).1, proven, ordered: false }
     }
 
     /// The design of the shots, in the frame of the mark, `x` from 0 to 1. Heights are above the heads.
     fn at(&self, s: &Shot, x: f64) -> (Pose, f32) {
+        if s.ride {
+            let [(a, y), (b, z)] = [0.0, 1.0].map(|x| self.at(&Shot { ride: false, ..*s }, x));
+            let on = |a: f32, b: f32| a + (b - a) * x as f32;
+            return (Pose { pos: std::array::from_fn(|i| on(a.pos[i], b.pos[i])), pitch: on(a.pitch, b.pitch), yaw: a.yaw + wrap(b.yaw - a.yaw) * x as f32, roll: 0.0 }, on(y, z));
+        }
         let (e, k, side) = (glide(x) as f32, s.size * self.reach, s.side);
         let (pos, look, zoom) = match s.kind {
             // The world's own countdown usually hangs above the screen.
@@ -275,7 +441,7 @@ impl Cameraman {
             Kind::Side => ([side * (8.5 + 2.0 * e) * k, (2.6 + 1.2 * e) * k, (4.0 - 5.0 * e) * k], [0.0, 0.0, 0.5 * k], 40.0),
             Kind::Rise => ([side * 2.5 * k, 0.9 + 3.6 * e * k, -(6.0 + 2.0 * e) * k], [0.0, 0.9 + 1.2 * e, 8.0], 29.0),
         };
-        let (pos, look) = ([pos[0], pos[1] + HEADS, pos[2]], [look[0], look[1] + HEADS + self.lift, look[2]]);
+        let (pos, look) = ([pos[0], pos[1] + HEADS, pos[2]], [look[0], look[1] + HEADS + s.lift, look[2]]);
         let (a, b) = (out(&self.mark, pos), out(&self.mark, look));
         let d: [f32; 3] = std::array::from_fn(|i| b[i] - a[i]);
         (Pose { pos: a, pitch: (-d[1]).atan2(d[0].hypot(d[2])).to_degrees(), yaw: d[0].atan2(d[2]).to_degrees(), roll: 0.0 }, (zoom * s.zoom).clamp(20.0, 80.0))
@@ -427,6 +593,103 @@ mod tests {
         let world = out(&now, [q.0[0] * 1.063, q.0[1], q.0[2] * 1.063]);
         assert!(apart(&world, &want.pos) < 0.02 && wrap(q.2 + now.yaw - want.yaw).abs() < 0.05, "goes on where it should be");
         assert!(c.stands(Mark { feet: [90.0, 0.0, 0.0], yaw: 0.0 }) && c.mark.feet[0] == 90.0, "another place, another crowd");
+    }
+    fn points_secs(j: &str) -> f64 { serde_json::from_str::<Vec<Value>>(j).unwrap().iter().map(|p| p["Duration"].as_f64().unwrap()).fold(0.0, f64::max) }
+    /// As VRChat plays it: two points for each path, straight from one to the other in the time of the first, one path after the other.
+    fn played(q: &[Value], mut t: f64) -> (Pose, f32) {
+        for w in q.windows(2).filter(|w| w[0]["PathIndex"] == w[1]["PathIndex"]) {
+            let secs = w[0]["Duration"].as_f64().unwrap();
+            assert!(secs <= 60.0);
+            if t < secs {
+                let f = |a: &str, b: &str| { let g = |k: usize| (if b.is_empty() { &w[k][a] } else { &w[k][a][b] }).as_f64().unwrap(); (g(0) + (g(1) - g(0)) * t / secs) as f32 };
+                return (Pose { pos: [f("Position", "X"), f("Position", "Y"), f("Position", "Z")], pitch: f("Rotation", "X"), yaw: f("Rotation", "Y"), roll: 0.0 }, f("Zoom", ""));
+            }
+            t -= secs;
+        }
+        unreachable!()
+    }
+    #[test]
+    fn a_reel_is_many_shots_fixed_in_the_world() {
+        let mark = Mark { feet: [5.0, 2.0, 7.0], yaw: 140.0 };
+        for style in [Style::Gentle, Style::Party] { for round in 0..6 {
+            let mut c = Cameraman::new(style, 1.063, 0.0);
+            c.set_mark(mark);
+            c.world = true;
+            // Asking for more does not help: VRChat ignores a longer message.
+            c.most = if round % 2 == 0 { REEL_SIZE } else { 25_000 };
+            c.n = round;
+            // The player stands somewhere else and looks elsewhere: that is in no number of it.
+            c.stands(Mark { feet: [9.0, 2.0, 1.0], yaw: -70.0 });
+            let (json, secs) = c.reel(None);
+            let q: Vec<Value> = serde_json::from_str(&json).unwrap();
+            let n = c.reel.len();
+            println!("{n} shots, {secs:.0} s, {} characters", json.len());
+            assert!(q.len() == n * 2 && (10..=REEL).contains(&n) && q.len() <= 100 && q.iter().all(|p| p["IsLocal"] == false && (0.1..=60.0).contains(&p["Duration"].as_f64().unwrap())) && json.len() <= 3500, "{} characters", json.len());
+            assert!((10.0..=16.1).contains(&(secs / n as f64)), "{secs} s");
+            assert!(c.kind().is_none() && c.moves.is_empty(), "only planned");
+            // VRChat's cuts come 0.02 s later each time. We find them all by looking, and know at every moment where the camera is.
+            let mut last: Option<Kind> = None;
+            c.enter(0).unwrap();
+            let mut x = 0.0;
+            while x < secs + 0.2 {
+                let k = c.reel.iter().enumerate().rposition(|(i, s)| s.at + 0.02 * i as f64 <= x).unwrap();
+                let (p, zoom) = played(&q, (x - 0.02 * k as f64).min(secs - 0.001).min(c.reel.get(k + 1).map_or(1e9, |s| s.at - 0.0001)));
+                if c.cuts(x, Some(&p), true) { last = c.kind(); c.enter(c.i + 1).unwrap(); assert!(last.unwrap().family() != c.kind().unwrap().family()); }
+                assert_eq!(c.i, k, "at {x:.2} s");
+                let (e, z) = c.expected(((x - c.begun()) / c.now.unwrap().secs).clamp(0.0, 1.0)).unwrap();
+                assert!(distance(&p, &e) < 0.1 && wrap(p.yaw - e.yaw).abs() < 0.5 && (p.pitch - e.pitch).abs() < 0.5 && (z - zoom).abs() < 1.0, "{:?} at {x:.2}: {p:?} {e:?}", c.kind());
+                assert!(c.shows(&p, 0.5) || c.kind() == Some(Kind::Back) || c.kind() == Some(Kind::Rise));
+                x += 0.05;
+            }
+            assert!(c.i == n - 1 && last.is_some() && c.moves.len() == n.min(6));
+        } }
+    }
+    #[test]
+    fn a_reel_goes_through_midnight_without_a_break() {
+        for ahead in [10.0, 40.0, 61.0, 74.0, 76.0, 88.0, 90.0, 120.0, 133.0, 171.0] {
+            let mut c = Cameraman::new(Style::Party, 1.0, 0.0);
+            c.world = true;
+            let (json, secs) = c.reel(Some(ahead));
+            let on = |t: f64| c.reel.iter().rev().find(|s| s.at <= ahead + t).unwrap().shot.kind;
+            if secs < ahead + 20.0 { continue; }
+            let back = c.reel.iter().find(|s| s.at <= ahead && s.at + s.shot.secs > ahead).unwrap();
+            assert!(back.shot.kind == Kind::Back && (back.at == 0.0 || (58.0..75.0).contains(&(ahead - back.at))) && (back.at + back.shot.secs - ahead - 3.0).abs() < 0.01 || ahead == 10.0, "{ahead}: {back:?}");
+            assert!(on(4.0) == Kind::Faces && json.len() <= 3500 && points_secs(&json) <= 60.0, "{ahead}");
+        }
+    }
+    #[test]
+    fn what_changes_a_reel() {
+        let mut c = Cameraman::new(Style::Gentle, 1.0, 0.0);
+        c.reel(None);
+        c.enter(0);
+        assert!(!c.next_is_spoilt() && !c.has_order() && !c.has_wish());
+        // Blocked: left out of the rest and of the next reel.
+        let bad = c.kind().unwrap();
+        c.blocked();
+        assert!((0..c.reel.len() - 1).any(|i| { c.i = i; c.next_is_spoilt() }));
+        c.now.as_mut().unwrap().size = 0.3; // even near
+        c.blocked();
+        c.reel(None);
+        assert!(c.reel.iter().all(|s| s.shot.kind.family() != bad.family()));
+        c.enter(0);
+        assert!((0..c.reel.len() - 1).all(|i| { c.i = i; !c.next_is_spoilt() }));
+        c.i = 0;
+        let (now, next) = (c.kind().unwrap(), c.reel[1].shot.kind);
+        c.suggest(Plan { kind: next, zoom: 1.0, reason: String::new() });
+        assert!(!c.has_wish(), "it comes anyway");
+        let other = CYCLE.into_iter().find(|k| k.family() != now.family() && k.family() != next.family()).unwrap();
+        c.suggest(Plan { kind: other, zoom: 1.0, reason: String::new() });
+        assert!(c.has_wish());
+        c.order(Some(Kind::Faces), 1.25);
+        assert!(c.has_order());
+        c.reel(None);
+        assert!(!c.has_order() && c.reel[0].ordered && c.reel[0].shot.kind == Kind::Faces && !c.reel[1].ordered);
+        // Nobody tells where the camera is: by the clock.
+        c.enter(0);
+        let end = c.reel[1].at;
+        assert!(!c.cuts(end - 0.01, None, false) && c.cuts(end + 0.01, None, false) && !c.missed && !c.cuts(end + 1.4, None, true) && c.cuts(end + 1.6, None, true) && c.missed);
+        // A wall of a world: never hangs.
+        for _ in 0..300 { c.reel(None); c.enter(0); c.blocked(); }
     }
     #[test]
     fn the_way_back_ends_at_the_start() {

@@ -26,7 +26,7 @@ It draws 1280x720 at 30 frames per second on the processor of a small server; no
 You need Windows 10 or 11, VRChat on PC, the program (download it under [Releases](https://github.com/Sergster1/last-train-to-2027/releases), or build it from
 `platform-camera/`). The download knows the address of the New Year's screen; with your own build you need the address of a screen that takes cameras.
 
-**The program is a test version (1.0.0-beta.4).** It has passed its own tests, and a few people have used it in real VRChat so far. Please try it before New Year's Eve,
+**The program is a test version (1.0.0-beta.5).** It has passed its own tests, and a few people have used it in real VRChat so far. Please try it before New Year's Eve,
 not on it. If you have the first test version, please download the new one: the first does not stop in private instances, and a screen with the new camera server refuses it.
 
 1. Start the program, type a name, press "ASK TO JOIN". It shows a code such as `NEON-OWL-42`.

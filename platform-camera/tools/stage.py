@@ -10,7 +10,8 @@ WORK = os.environ.get("PLATCAM_WORK") or os.path.join(TOP, "target", "stage")
 FF = os.environ.get("FFMPEG") or shutil.which("ffmpeg")
 TICKET = ("--test-ticket", "3-TESTKEYTESTKEYTESTKEY234")
 class Stage:
-    def __init__(self, name, slot=0, app=(), fake=None, log="hidden", server=None, ffmpeg=FF, grab_port=False, mock=True, exe=None, keep=False, settings=None):
+    def __init__(self, name, slot=0, app=(), fake=None, log="hidden", server=None, ffmpeg=FF, grab_port=False, mock=True, exe=None, keep=False, settings=None, env=None):
+        self.env = env or {}
         self.name, self.d, self.started = name, os.path.join(WORK, name), []
         self.http, rtsp, self.osc = 18990 + slot * 200, 18654 + slot * 200, 19000 + slot * 10
         if not keep: shutil.rmtree(self.d, True)
@@ -41,7 +42,7 @@ class Stage:
             "--ffmpeg", ffmpeg, "--appdata", os.path.join(self.d, "app"), "--pipe", "stage-" + name, "--test-hide", "--test-log", self.logs, *app]
         self.app, self.t0 = self.start(*self.cmd), time.time()
     def start(self, *cmd):
-        p = subprocess.Popen([str(c) for c in cmd], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08004000, env={**os.environ, "FFMPEG": FF})
+        p = subprocess.Popen([str(c) for c in cmd], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08004000, env={**os.environ, "FFMPEG": FF, **self.env})
         ctypes.windll.kernel32.SetProcessAffinityMask(w.HANDLE(int(p._handle)), ctypes.c_size_t(0xFFFF0000)); self.started.append(p); return p
     def ctl(self, q): urllib.request.urlopen(f"http://127.0.0.1:{self.http}/ctl?{q}", timeout=5).read()
     def at(self, seconds): time.sleep(max(0, self.t0 + seconds - time.time())); return self

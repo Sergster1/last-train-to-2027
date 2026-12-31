@@ -89,7 +89,7 @@ pub fn run(s: Arc<Shared>) {
                 if bad >= if now() - shot < SECOND { 2 } else { 5 } {
                     logln!("view blocked: {} (edges {:.3}, bright {:.0}, same {:.2}, blank {:.2})", b.words(), l.edges, l.bright, l.same, l.flat);
                     if b == Block::Wall { walls += 1; if walls >= 9 { walls = 0; doubt = now() + 180 * SECOND; logln!("every side looks like a wall: not believing it for three minutes"); } }
-                    s.st().judge(shot, true);
+                    { let mut st = s.st(); st.wall = b != Block::Still; st.judge(shot, true); }
                     // One verdict for one shot.
                     while s.st().shot_at == at && s.st().cam_active && !s.stopping() { std::thread::sleep(std::time::Duration::from_millis(20)); }
                     shot = 0;

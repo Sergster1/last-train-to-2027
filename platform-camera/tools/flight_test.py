@@ -1,8 +1,8 @@
 """How the camera is flown with and without VRC+, that STOP stops, and what the host may order. Fakes only, about two minutes.
    python -B flight_test.py [names...]           see stage.py for what it needs"""
-import os, re, sys, time
+import math, os, re, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
-from stage import Stage, TICKET
+from stage import FF, Stage, TICKET
 bad = []
 def check(name, what, right, more=""):
     print("ok     " if right else "WRONG  ", name + ":", what, "" if right else more, flush=True)
@@ -120,6 +120,91 @@ def put_away(s, n):
 def look(s, n):
     s.at(18); m = [c for _, a, c in s.sent() if a == "/usercamera/LookAtMe"]; check(n, "Look-At-Me is off while it flies", m == ["[B(false)]"], str(m))
     s.at(24); m = [c for _, a, c in s.sent() if a == "/usercamera/LookAtMe"]; check(n, "and on again afterwards", m == ["[B(false)]", "[B(true)]"], str(m))
+# With VRC+, and the person's own camera hangs low and looks at the floor (--low in fake_vrchat.rs). Every path that is started anew is a moment without a path.
+def clock(s): return float(re.findall(r"^([\d.]+)", s.read("osc.log")[:-1].rsplit("\n", 1)[0], re.M)[-1])
+def filming(s, secs=60):
+    """Waits for the first shot, 3 s, and `secs` more. The fake's clock when it began, and at the end."""
+    while "shot:" not in s.said() and time.time() - s.t0 < 60: time.sleep(.05)
+    a = clock(s); time.sleep(3 + secs); return a, clock(s)
+def pictures(s, a, b):
+    """{what VRChat showed: seconds} and the single times at somebody's feet, from second a to b."""
+    m = [(float(t), w) for t, w in re.findall(r"^([\d.]+) \(picture: (\w+)", s.read("osc.log"), re.M)] + [(b, "")]; out, feet = {}, []
+    for (t, w), (u, _) in zip(m, m[1:]):
+        d = min(u, b) - max(t, a)
+        if d > 0: out[w] = round(out.get(w, 0) + d, 2); w == "feet" and feet.append(round(d, 2))
+    return out, feet
+def viewers(s, secs, b=None):
+    """Of the last `secs` seconds that really reached the server: seconds with the feet (blue), and with the waiting card.
+    With `b`: the `secs` seconds before that moment on the fake's clock. While it is written the recording is more than a second behind, by an unknown time; so the program is ended first.
+    Then the last picture is from that moment, or up to 0.3 s older: the part that is looked at never begins later than it should."""
+    rec, late = os.path.join(s.d, "out", "rec1.mkv"), 0
+    if b is not None:
+        late = round((clock(s) - b) * 30); s.app.kill(); s.app.wait(); size = -1
+        while os.path.getsize(rec) != size: size = os.path.getsize(rec); time.sleep(2)
+    b = subprocess.run([FF, "-loglevel", "quiet", "-nostdin", "-i", os.path.join(s.d, "out", "rec1.mkv"), "-vf", "scale=1:1:flags=area,format=rgb24", "-fps_mode", "passthrough", "-f", "rawvideo", "-"], stdout=subprocess.PIPE, creationflags=0x4000).stdout
+    p = [b[i:i + 3] for i in range(0, len(b) - 2, 3)]; p = p[-int(secs * 30) - late:len(p) - late]; return round(sum(x[2] > 150 and x[0] < 90 for x in p) / 30, 2), round(sum(max(x) < 60 for x in p) / 30, 2), len(p)
+def flown(s, a, b): return [(float(t), [float(x) for x in c.split(",")]) for t, c in re.findall(r"^([\d.]+) cam \[(.*)\]", s.read("osc.log"), re.M) if a <= float(t) <= b]
+def restless(cam):
+    """Seconds in which the picture turns faster than 25 degrees a second or flies faster than 4 m/s, as when a path shakes with the player. A cut is no movement. In steps of 0.2 s."""
+    t0, old, bad = 0, None, 0
+    for t, q in cam:
+        if old and t - t0 < .2: continue
+        if old and t - t0 < .3:
+            d, turn = math.dist(q[:3], old[:3]) / (t - t0), abs((q[4] - old[4] + 180) % 360 - 180) / (t - t0)
+            if (d > 4 or turn > 25) and not (d > 20 or turn > 200): bad += t - t0
+        t0, old = t, q
+    return round(bad, 1)
+def feet_all(s, n, a, b, most):
+    """`most`: so many breaks are allowed. Each may show the floor in VRChat for as long as an import takes to load, and viewers never see it."""
+    k = [t for t, w, c in s.sent() if w == "/dolly/Play" and "true" in c and a + 3 <= t <= b]; gaps = [round(y - x, 1) for x, y in zip(k, k[1:])]; secs = b - a - 3
+    (raw, single), (blue, card, seen), wild = pictures(s, a + 3, b), viewers(s, secs, b), restless(flown(s, a + 3, b)); why = re.findall(r"Z a reel of .*?: (.*)", s.said())
+    print("       ", n, f"{secs:.0f} s: VRChat showed {raw}, feet {len(single)} times, longest {max(single, default=0)} s | viewers: feet {blue} s, waiting card {card} s of {seen / 30:.0f} | {len(k)} breaks, between them {gaps} s | {len(re.findall('shot:', s.said()))} shots, reels: {why} | restless {wild} s", flush=True)
+    check(n, "no more floor in VRChat than the loading takes", max(single, default=0) <= (3 if any(x in n for x in ("slow_world", "stopped")) else 1.2 if "loads" in n else .45) and len(single) <= len(k) + 1, str(single))
+    check(n, "viewers never see the floor", blue == 0 and seen > 25 * secs, f"{blue} s of {seen / 30:.0f}")
+    check(n, "no waiting card", card <= (.5 if "lost" in n else 0), str(card))
+    check(n, f"at most {most} breaks", len(k) <= most, f"{len(k)} {why}")
+    check(n, "it films all the time", raw.get("path", 0) > (.9 if any(x in n for x in ("slow_world", "stopped")) else .97) * secs, str(raw))
+    check(n, "the picture does not shake with the player", wild == 0, f"{wild} s")
+    check(n, "no written place: the player has their thumbsticks all the time", not places(s) and "cannot walk" not in s.read("osc.log"), str(places(s)[:3]))
+    big = [int(x) for x in re.findall(r", (\d+) bytes", s.read("osc.log"))]; check(n, "no import over 3500 bytes", big and max(big) <= 3500, str(big))
+    check(n, "no mistakes", "ERROR" not in s.read("osc.log"), s.read("osc.log")[-300:])
+def feet(secs, most):
+    def f(s, n): feet_all(s, n, *filming(s, secs), most)
+    return f
+def feet_walk(s, n):
+    a, b = filming(s, 70); feet_all(s, n, a, b, 3); me = (5, -23)
+    def sees(q): x, z = me[0] - q[0], me[1] - q[2]; return math.hypot(x, z), abs((math.degrees(math.atan2(x, z)) - q[4] + 180) % 360 - 180)
+    late = [sees(q) for t, q in flown(s, b - 15, b)]; print("       ", n, f"at the end {max(d for d, _ in late):.1f} m from the player at most, {max(w for _, w in late):.0f} degrees beside the middle")
+    check(n, "it follows somebody who walks 25 m away", max(d for d, _ in late) < 20 and max(w for _, w in late) < 40)
+def home(at, lock, near=False, most=1.5):
+    """After STOP (at second `at` of the program) the camera is again where the person had hung it, or 1 m before them, soon; and Lock is as it was."""
+    def f(s, n):
+        s.at(at + 5 + most); m = s.sent(); time.sleep(2); later = s.sent(); osc = s.read("osc.log"); own = [5.4, .7, 2.6, 62, 205]
+        cam = [[float(x) for x in c.split(",")] for c in re.findall(r"cam \[(.*)\]", osc)][-1]; end = [x for x in m if x[1] == "/dolly/Play"][-1]
+        if near: check(n, "the camera ends 1 m before the player", math.dist((cam[0], cam[2]), (5, -23)) < 1.3 and abs(cam[1] - 1.7) < .1 and abs(cam[3]) < 5, str(cam))
+        else: check(n, "the camera ends where the person had hung it", math.dist(cam[:3], own[:3]) < .05 and abs(cam[3] - 62) < 1 and abs((cam[4] - 205 + 180) % 360 - 180) < 1, str(cam))
+        last = [x for x in m if x[1] == "/dolly/Import"][-1]; check(n, f"then Play false, all within {most} s, then silence", "false" in end[2] and .3 < end[0] - last[0] < most and m[-1][0] - end[0] < .1 and len(later) == len(m), str(m[-6:]))
+        w = [c for _, a, c in m if a == "/usercamera/Lock"]; check(n, "Lock: " + ("switched off again" if lock else "left alone"), w == (["[B(false)]"] if lock else []), str(w))
+        check(n, "the person's settings", any(a == "/usercamera/SmoothMovement" and "true" in c for _, a, c in m[-8:]) and not places(s) and "ERROR" not in osc, str(m[-8:]))
+    return f
+def feet_midnight(s, n):
+    """A midnight 78 s after the start: from 90 s before to 60 s after it nothing but the time itself may begin a reel."""
+    s.ctl("in=85"); at = time.time() + 85; a, b = filming(s, 128); mid = b - (time.time() - at); feet_all(s, n, a, b, 1)
+    k = [round(t - mid, 1) for t, w, c in s.sent() if w == "/dolly/Play" and "true" in c]; print("       ", n, "starts, seconds from midnight:", k, "|", re.findall(r"check: (the next shot.*)", s.said()))
+    check(n, "no new reel from a minute before to 40 s after midnight", not any(-58 < x < 40 for x in k), str(k)); check(n, "nothing was taken for a fault, every cut was seen", "did not come" not in s.said() and s.said().count("the next shot came") >= 4 and "check failed" not in s.said() and "stopped after" not in s.said(), s.said()[-500:])
+def feet_closed(s, n):
+    s.at(33); q = [float(t) for t in re.findall(r"^([\d.]+) \(the player takes the camera out again", s.read("osc.log"), re.M)]; m = [x for x in s.sent() if q and x[0] > q[0]]; plays = [x[0] - q[0] for x in m if x[1] == "/dolly/Play" and "true" in x[2]]
+    check(n, "back after 8 s: a reel at once, without measuring", s.said().count("measuring, start") == 1 and "as before the camera was closed" in s.said() and len(plays) == 1 and plays[0] < 2, f"{plays} " + s.said()[-600:])
+    check(n, "and it films", flown(s, q[0] + 3, clock(s)) and fps(s)[-1] > 28 and "check: at the first point" in s.said().split("as before")[-1], str(fps(s)[-3:]))
+def feet_instance(s, n):
+    """Another instance in the middle of a reel: it measures anew and goes on. The program must not hang (it did)."""
+    s.at(40); said = s.said(); after = said.split("another instance: measuring anew"); m = len(s.sent())
+    check(n, "measures anew in the other instance and films again", len(after) == 2 and "a reel of" in after[1] and "check: at the first point" in after[1], said[-500:])
+    k = len(s.said()); time.sleep(16); check(n, "and is still alive", len(s.said()) > k, s.said()[-300:])
+def feet_never(s, n):
+    """Somebody stops every path 5 s after it began: twice it goes on, then it is their wish, and the window says so."""
+    s.at(50); k = [t for t, w, c in s.sent() if w == "/dolly/Play" and "true" in c]; said = s.said(); m = len(s.sent()); time.sleep(3)
+    check(n, "stopped three times: lets go, and not before", said.count("the reel was stopped after") == 3 and "stopped again and again" in said and len(k) == 6, f"{k} " + said[-700:]); check(n, "then silence", len(s.sent()) == m)
 STOP = {"stop": "goes on sending", "end": "sends nothing more"}
 ALL = {
  "plus": (plus, dict(app=(*GO, "--test-do", "4:start"), fake=[])),
@@ -148,6 +233,22 @@ ALL = {
  "camera_closed": (closed, dict(app=(*GO, "--test-do", "4:start"), fake=["--camera-closed", "--take-out-after", "8"])),
  "camera_closed_no_plus": (closed, dict(app=(*GO, "--test-do", "4:start"), fake=["--camera-closed", "--take-out-after", "8", "--no-plus", "--zeros"])),
  **{f"put_away_{w}": (put_away, dict(app=(*GO, "--test-do", "4:start"), fake=["--close-at", "20", *f], grab_port=g)) for w, f, g in (("plus", [], False), ("pose", ["--no-plus"], False), ("port_taken", [], True))},
+ # As measured in the real game on Dec 31: after a stop VRChat shows the hung camera, or stays where it is (--stays); an import needs time to load. The long one lasts longer than two reels.
+ **{f"feet_{w}": (g, dict(app=(*GO, "--test-do", "4:start"), fake=["--low", *f])) for w, g, f in (
+    ("dance", feet(60, 1), ["--dance", "1"]), ("quiet", feet(60, 1), ["--quiet", "--dance", "1"]), ("standing", feet(60, 1), []), ("stays", feet(60, 1), ["--stays", "--dance", "1"]), ("long", feet(370, 4), ["--dance", "1"]),
+    ("walk", feet_walk, ["--away-at", "28"]), ("walk_stays", feet_walk, ["--stays", "--away-at", "28"]), ("turn", feet(60, 2), ["--turn-at", "38"]),
+    ("loads_slowly", feet(60, 2), ["--load", "0.4", "--dance", "1"]), ("loads_little", feet(60, 3), ["--most", "2500", "--dance", "1"]),
+    ("lost_look", feet(30, 2), ["--lose", "2"]), ("lost_reel", feet(30, 2), ["--lose", "4"]))},
+ # In a full world: an import is loaded only after 0.5 or 0.8 s, and VRChat says true, true, false. The view is blocked once, so a new reel begins just then. And a reel that is stopped in its middle.
+ **{f"feet_{w}": (g, dict(app=(*GO, "--test-do", "4:start"), fake=["--low", *f])) for w, g, f in (
+    ("slow_world5", feet(50, 3), ["--wall", "17-19", "--load-later", "0.5"]), ("slow_world8", feet(50, 4), ["--wall", "17-19", "--load-later", "0.8", "--stays"]), ("stopped_once", feet(50, 1), ["--grab-at", "27"]), ("stopped_always", feet_never, ["--stopper"]),
+    ("instance", feet_instance, ["--rooms", "0:~hidden(usr_1),20:~hidden(usr_2)", "--room-log", "ROOMLOG"]), ("closed", feet_closed, ["--close-at", "17", "--open-again", "25"]), ("midnight", feet_midnight, ["--late", "1.03", "--dance", "1"]), ("loads_part", feet(50, 2), ["--load", "0.4", "--part"]))},
+ "feet_line": (feet(60, 3), dict(app=(*GO, "--test-do", "4:start"), fake=["--low", "--dance", "1"])), # only with "# test reel 25" in server.txt next to the program
+ "feet_two_reels": (feet(60, 3), dict(app=(*GO, "--test-do", "4:start"), fake=["--low", "--dance", "1"], env={"PLATCAM_TEST_REEL": "25"})),
+ **{f"home_{w}": (g, dict(app=(*GO, "--test-do", f"4:start,{at}:{how}"), fake=["--low", *f])) for w, g, at, how, f in (
+    ("stop", home(20, False), 20, "stop", []), ("stop_stays", home(20, False), 20, "stop", ["--stays"]), ("end_stays", home(20, False), 20, "end", ["--stays"]), ("off_stays", home(20, False, most=10), 20, "off", ["--stays"]),
+    ("lock", home(20, True), 20, "stop", ["--stays", "--locks"]), ("locked", home(20, False), 20, "stop", ["--stays", "--locked"]), ("walked", home(62, False, True), 62, "stop", ["--stays", "--away-at", "28"]))},
+ "home_quit": (home(20, True), dict(app=(*GO, "--test-do", "4:start", "--test-exit-after", "20"), fake=["--low", "--stays", "--locks"])),
  "look_at_me": (look, dict(app=(*GO, "--test-do", "4:start,20:stop"), fake=["--no-plus"])),
 }
 # These try it with the places switched off in the settings file: only the slow zoom.

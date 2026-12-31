@@ -65,7 +65,7 @@ try:
     old = Stage("together_old", 1, app=("--test-instance", "Old Bar", "--test-consent", "--test-do", "2:join,34:start"), fake=["--query"], mock=False, server=url, exe=OLD); stages.append(old)
     new = Stage("together_new", 2, app=("--test-consent", "--test-do", "1:name,3:join,32:start"), fake=["--query", "--camera-closed", "--take-out-after", "2"], mock=False, server=url, exe=None); stages.append(new)
     r = until(lambda: (q := ask("state")["requests"]) and len(q) == 2 and {x["program"]: x for x in q})
-    check("both ask to join, the new one with the name from the log", r and r["1.0.0-beta.4"]["place"] == "Test Bar #48213" and r["1.0.0-beta.3"]["place"] == "Old Bar", str(r))
+    check("both ask to join, the new one with the name from the log", r and r["1.0.0-beta.5"]["place"] == "Test Bar #48213" and r["1.0.0-beta.3"]["place"] == "Old Bar", str(r))
     for x in r.values(): x["name"] and ask("request", {"code": x["code"], "accept": True})
     time.sleep(1); cams = [c for c in ask("state")["cameras"] if c.get("guest")]; check("both are let in", len(cams) == 2)
     n = {("old" if c["guest"]["place"] == "Old Bar" else "new"): c["n"] for c in cams}; cam = lambda w: next(c for c in ask("state")["cameras"] if c["n"] == n[w])
