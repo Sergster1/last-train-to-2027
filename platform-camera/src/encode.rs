@@ -99,7 +99,7 @@ pub fn friendly(e: &str) -> &'static str {
 fn options(enc: &str) -> &'static [&'static str] {
     match enc {
         "h264_nvenc" => &["-preset", "p4", "-tune", "ll", "-rc", "cbr", "-forced-idr", "1", "-no-scenecut", "1", "-profile:v", "high"],
-        "h264_amf" => &["-usage", "lowlatency", "-quality", "balanced", "-rc", "cbr", "-header_insertion_mode", "idr", "-profile:v", "high"],
+        "h264_amf" => &["-usage", "lowlatency", "-quality", "balanced", "-rc", "cbr", "-header_insertion_mode", "idr", "-forced_idr", "1", "-force_key_frames", "expr:gte(t,n_forced)", "-profile:v", "high"],
         "h264_qsv" => &["-preset", "veryfast", "-look_ahead", "0", "-async_depth", "1", "-idr_interval", "0", "-profile:v", "high"],
         _ => &["-preset", "veryfast", "-tune", "zerolatency", "-sc_threshold", "0", "-threads", "4", "-profile:v", "high"],
     }
